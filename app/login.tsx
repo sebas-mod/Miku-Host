@@ -43,7 +43,6 @@ export default function LoginScreen() {
         <MikuButton label={busy ? "Conectando…" : "Iniciar sesión"} icon="login" disabled={busy} onPress={() => void submit()} />
         {message ? <Text style={styles.message} accessibilityRole="alert">{message}</Text> : null}
         {!mikuApi.isConfigured ? <Text style={styles.apiHint}>El backend Miku no tiene una URL pública configurada. El ingreso real se habilitará al configurar el servicio.</Text> : null}
-        <MikuButton label="Ver demo · datos ficticios" tone="outline" icon="eye-outline" onPress={() => { setMessage("Modo de demostración. No se validó una cuenta ni se ejecutó ningún bot."); router.replace("/(tabs)" as Href); }} />
         <View style={styles.createRow}><Text style={styles.createText}>¿Todavía no tienes cuenta?</Text><Pressable onPress={() => router.push("/register" as Href)}><Text style={styles.link}>Crear cuenta</Text></Pressable></View>
       </MikuCard>
       <Text style={styles.footer}>{mikuApi.isConfigured ? "API DE MIKU CONFIGURADA" : "INTERFAZ DE MUESTRA · API PENDIENTE"}</Text>
