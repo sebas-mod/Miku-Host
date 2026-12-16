@@ -105,6 +105,8 @@ type RequestOptions = {
 const REFRESH_TOKEN_KEY = "miku_host.refresh_token.v1";
 const DEVICE_ID_KEY = "miku_host.device_id.v1";
 
+export const DEFAULT_MIKU_API_BASE_URL = "https://miku-host-api.onrender.com";
+
 const nativeSecureStorage: ApiStorage = {
   persistent: Platform.OS !== "web",
   getItem: (key) => Platform.OS === "web" ? Promise.resolve(null) : SecureStore.getItemAsync(key),
@@ -116,10 +118,16 @@ const nativeSecureStorage: ApiStorage = {
   },
 };
 
+export function resolveMikuApiBaseUrl(publicEnvValue: unknown, expoExtraValue: unknown): string {
+  for (const value of [publicEnvValue, expoExtraValue]) {
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return DEFAULT_MIKU_API_BASE_URL;
+}
+
 function configuredApiUrl(): string {
   const extra = Constants.expoConfig?.extra as Record<string, unknown> | undefined;
-  const value = extra?.mikuApiBaseUrl;
-  return typeof value === "string" ? value.trim() : "";
+  return resolveMikuApiBaseUrl(process.env.EXPO_PUBLIC_MIKU_API_BASE_URL, extra?.mikuApiBaseUrl);
 }
 
 function baseUrlFrom(raw: string): string {

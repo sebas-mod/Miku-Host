@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { MikuApiClient, MikuApiError } from "../lib/miku-api/client";
+import { DEFAULT_MIKU_API_BASE_URL, MikuApiClient, MikuApiError, resolveMikuApiBaseUrl } from "../lib/miku-api/client";
 
 vi.mock("expo-constants", () => ({ default: { expoConfig: undefined } }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => "00000000-0000-4000-8000-000000000000" }));
@@ -26,6 +26,13 @@ function memoryStore(): Store & { values: Map<string, string> } {
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
 describe("MikuApiClient", () => {
+  it("uses the Render API fallback when Expo Web has no manifest extra and preserves public overrides", () => {
+    expect(resolveMikuApiBaseUrl(undefined, undefined)).toBe(DEFAULT_MIKU_API_BASE_URL);
+    expect(resolveMikuApiBaseUrl(undefined, " https://configured.example.test ")).toBe("https://configured.example.test");
+    expect(resolveMikuApiBaseUrl("https://override.example.test", "https://configured.example.test")).toBe("https://override.example.test");
+    expect(new MikuApiClient().isConfigured).toBe(true);
+  });
+
   it("guarda el refresh token en el almacenamiento seguro y lo rota al renovar sesión", async () => {
     const storage = memoryStore();
     const calls: Array<{ url: string; authorization?: string; body?: string }> = [];
