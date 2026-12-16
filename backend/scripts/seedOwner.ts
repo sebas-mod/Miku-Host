@@ -30,8 +30,8 @@ async function main() {
     await client.query("INSERT INTO accounts(account_type, user_id) VALUES ('USER', $1)", [inserted.rows[0].id]);
     await client.query(
       `INSERT INTO audit_log(request_id, actor_user_id, actor_role, action, target_type, target_id, metadata)
-       VALUES ($1, $2, 'OWNER', 'OWNER_BOOTSTRAPPED', 'user', $2, '{}'::jsonb)`,
-      [`bootstrap-${inserted.rows[0].id}`, inserted.rows[0].id],
+       VALUES ($1, $2, 'OWNER', 'OWNER_BOOTSTRAPPED', 'user', $3, '{}'::jsonb)`,
+      [`bootstrap-${inserted.rows[0].id}`, inserted.rows[0].id, inserted.rows[0].id],
     );
     await client.query("COMMIT");
     console.log("Created initial owner. The first login must change the password.");
