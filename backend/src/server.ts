@@ -21,6 +21,13 @@ async function main() {
   });
   pool.on("error", () => console.error("[miku-api] PostgreSQL pool error"));
 
+  try {
+    await pool.query("SELECT 1");
+  } catch {
+    await pool.end();
+    throw new Error("PostgreSQL readiness check failed");
+  }
+
   const app = await buildApp({ pool, config });
   const shutdown = async () => {
     await app.close();

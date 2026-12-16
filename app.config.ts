@@ -56,7 +56,10 @@ const publicRuntime = {
     process.env.EXPO_PUBLIC_APP_ID ??
     "",
   apiBaseUrl: process.env.EXPO_PUBLIC_API_BASE_URL ?? "",
-  mikuApiBaseUrl: process.env.EXPO_PUBLIC_MIKU_API_BASE_URL ?? process.env.MIKU_API_BASE_URL ?? "",
+  mikuApiBaseUrl:
+    process.env.EXPO_PUBLIC_MIKU_API_BASE_URL ??
+    process.env.MIKU_API_BASE_URL ??
+    "https://miku-host-api.onrender.com",
 };
 
 const config: ExpoConfig = {

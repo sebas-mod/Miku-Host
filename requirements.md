@@ -20,6 +20,7 @@
 
 - El backend de producto es Fastify + PostgreSQL externo mediante `DATABASE_URL`. Es independiente del Express/tRPC y MySQL del starter.
 - Roles: `OWNER`, `SUB_ADMIN` y `USER`. El servidor comprueba rol y permisos en cada petición; la interfaz solo oculta acciones por comodidad.
+- La app abre en inicio de sesión; ninguna pestaña personal se muestra sin una sesión confirmada. La familia de rutas `/owner/**` solo se muestra a `OWNER`, y el backend vuelve a comprobar rol y permisos en cada operación.
 - Permisos de sub-admin: `GRANT_CREDITS`, `VIEW_USERS` y `SUSPEND_BOTS`. Tope predeterminado: 200 MK diarios.
 - Las MK son moneda interna sin pagos reales. El ledger es append-only y de doble entrada. Las concesiones se aplican atómicamente, validan límites y se auditan.
 - Contraseñas con bcrypt o Argon2id. `OWNER_BOOTSTRAP_PASSWORD` solo entra por variable de entorno. El primer acceso obliga a rotar la contraseña temporal. Access JWT corto y refresh token opaco con rotación.
@@ -31,13 +32,13 @@
 La petición más reciente autoriza completar todas las etapas, incluida la etapa VPS que antes se había pospuesto. Las restricciones de seguridad y los límites nativos siguen vigentes.
 
 1. Arquitectura, `BotRunner`, modelo y estructura: completada.
-2. Backend Fastify + PostgreSQL: implementado; validación contra PostgreSQL real pendiente de `DATABASE_URL`/instancia aislada.
+2. Backend Fastify + PostgreSQL: implementado y desplegado en Render Free con Neon; migraciones `0001`/`0002` y Owner inicial completados. `/health` consultará `SELECT 1` de solo lectura y el arranque exigirá DB accesible; despliegue de esa verificación y resultado HTTP posteriores a este cambio pendientes.
 3. Endpoints de historial, consulta administrativa y ajuste idempotente de MK: implementados y probados con dependencias aisladas.
-4. Navegación y pantallas: implementadas; el cliente Owner, roles, auditoría, wallet y pantallas informativas están conectados a APIs donde existen. Las vistas sin sesión usan demo explícita; las acciones inertes no aparentan ejecutar operaciones reales. Falta validación en APK/dispositivo.
+4. Navegación y pantallas: implementadas; el cliente Owner, roles, auditoría, wallet y pantallas informativas están conectados a APIs donde existen. Se añade guardia global que requiere sesión antes de entrar y limita `/owner/**` a OWNER; completar el flujo requiere pruebas unitarias y verificación posterior a build en dispositivo.
 5. Motor local Baileys, servicio foreground y Startup: almacenamiento SQLite/seguro e interfaz del runner preparados; ejecución local no declarada funcional por compatibilidad de Node integrado, New Architecture y servicio nativo sin probar.
-6. Integrar app y backend: cliente HTTP autenticado con refresh seguro integrado; endpoints Fastify de créditos, Owner y control básico de nodos implementados. Prueba contra PostgreSQL aislado y URL de backend real pendientes.
+6. Integrar app y backend: cliente HTTP autenticado con refresh seguro integrado; endpoints Fastify de créditos, Owner y control básico de nodos implementados. El cliente usará la URL pública real de Render (con override de entorno opcional); el login Owner y las operaciones requieren prueba con cuenta real tras instalar el nuevo build. No usar el starter Express/tRPC como backend de producto.
 7. Pruebas, pulido, limitaciones y APK: `pnpm check`, `pnpm lint`, `pnpm backend:check`, ambos builds y la suite completa pasan; 56 pruebas pasan y 1 queda omitida. Se revisaron capturas Web a 390×844 tras los ajustes DEMO y de objetivos táctiles. El set nativo MH reemplaza los iconos Expo genéricos; no se produjo APK/AAB ni se probaron permisos Android en dispositivo. El usuario inicia el build desde Dashboard.
-8. VPS: implementados migración `0002_vps_nodes.sql`, enrolamiento de un solo uso, hash/revocación, lista/telemetría, auditoría limitada de denegaciones y agente Node de heartbeat cifrado que rechaza archivos de credenciales con permisos abiertos. No existe PostgreSQL aislado ni VPS para prueba real; el agente no ejecuta bots y `RemoteRunner` permanece fail-closed hasta implementar tareas tipadas y aislamiento verificable por bot.
+8. VPS: implementados migración `0002_vps_nodes.sql`, enrolamiento de un solo uso, hash/revocación, lista/telemetría, auditoría limitada de denegaciones y agente Node de heartbeat cifrado que rechaza archivos de credenciales con permisos abiertos. La migración se ejecutó en Neon, pero falta probar el agente contra un VPS real; el agente no ejecuta bots y `RemoteRunner` permanece fail-closed hasta implementar tareas tipadas y aislamiento verificable por bot.
 
 ## Límites técnicos que guían la implementación
 
@@ -45,6 +46,6 @@ La petición más reciente autoriza completar todas las etapas, incluida la etap
 - La guía de `nodejs-mobile-react-native` requiere un proyecto con código nativo y describe integración con el bridge tradicional. Su changelog público refleja el runtime Node 18.20.4 (octubre de 2024) y no declara soporte para React Native 0.88/New Architecture. La documentación actual de Baileys requiere Node.js 20 o posterior. La combinación oficial actual no se asume compatible.
 - SQLite, UI, almacenamiento seguro, API y paneles pueden desarrollarse en Expo. El proceso de bot no se habilita con una simulación de JavaScript: requiere un runtime Node compatible y un APK de desarrollo nativo verificado.
 - Un APK/aab de release y funciones de cámara, foreground service, batería o almacenamiento nativo no quedan probados por Web Preview. El usuario inicia el build desde Dashboard.
-- El servidor PostgreSQL no se incluye en este entorno. Las migraciones y pruebas que escriben datos requieren un DSN y una instancia aislada.
+- La base PostgreSQL de producción está alojada en Neon y el API en Render Free; el healthcheck será una lectura `SELECT 1`, pero eso no sustituye pruebas de login/operaciones con una cuenta real ni una prueba de transacciones aislada.
 - El MVP de ejecución no debe ejecutar repositorios arbitrarios dentro del proceso de la app ni almacenar tokens de nodo en texto claro. Hasta tener aislamiento, la importación ZIP y los despliegues de código nuevo permanecen deshabilitados.
-- La API externa y el agente de nodos no se probaron contra PostgreSQL ni contra un VPS real. Falta un repositorio GitHub destino para despliegue del backend; el origen móvil administrado por Manus no es el destino configurado.
+- El backend está conectado al repositorio `sebas-mod/Miku-Host` rama `main` para despliegue de Render; el proyecto móvil conserva su repositorio canónico administrado por Manus. La API y el agente VPS no se consideran validados hasta prueba del healthcheck con DB, login real y prueba nativa/VPS correspondiente.

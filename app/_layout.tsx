@@ -1,9 +1,10 @@
 import "@/global.css";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { Stack } from "expo-router";
+import { Stack, usePathname, useRouter, type Href } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { View, Platform } from "react-native";
+import type { ReactNode } from "react";
+import { StyleSheet, Text, View, Platform } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import "react-native-reanimated";
 import { useFonts as useOrbitron, Orbitron_500Medium, Orbitron_700Bold } from "@expo-google-fonts/orbitron";
@@ -20,10 +21,69 @@ import type { EdgeInsets, Metrics, Rect } from "react-native-safe-area-context";
 
 import { trpc, createTRPCClient } from "@/lib/trpc";
 import { initManusRuntime, subscribeSafeAreaInsets } from "@/lib/_core/manus-runtime";
+import { MikuApiError, mikuApi } from "@/lib/miku-api/client";
+import { canAccessMikuRoute, isMikuOwnerRoute, isMikuPublicRoute, type MikuRouteAuthState } from "@/lib/miku-api/route-access";
 
 const DEFAULT_WEB_INSETS: EdgeInsets = { top: 0, right: 0, bottom: 0, left: 0 };
 const DEFAULT_WEB_FRAME: Rect = { x: 0, y: 0, width: 0, height: 0 };
 const BOOT_BACKGROUND = "#0A0507";
+
+function RouteAccessGate({ children }: { children: ReactNode }) {
+  const pathname = usePathname();
+  return (
+    <View style={{ flex: 1 }}>
+      <View style={{ flex: 1 }}>{children}</View>
+      <RouteAccessCurtain key={pathname} pathname={pathname} />
+    </View>
+  );
+}
+
+function RouteAccessCurtain({ pathname }: { pathname: string }) {
+  const router = useRouter();
+  const [authState, setAuthState] = useState<MikuRouteAuthState>("unknown");
+  const [validated, setValidated] = useState(isMikuPublicRoute(pathname));
+
+  useEffect(() => {
+    if (isMikuPublicRoute(pathname)) return;
+
+    let active = true;
+    void mikuApi.restoreSession().then((user) => {
+      if (!active) return;
+      if (!user) {
+        setAuthState("guest");
+        router.replace("/login" as Href);
+        return;
+      }
+      setAuthState(user.role);
+      if (isMikuOwnerRoute(pathname) && user.role !== "OWNER") {
+        router.replace("/(tabs)" as Href);
+        return;
+      }
+      setValidated(true);
+    }).catch((error: unknown) => {
+      if (!active) return;
+      if (pathname === "/change-password" && error instanceof MikuApiError && error.code === "PASSWORD_CHANGE_REQUIRED") {
+        setAuthState("password-change-required");
+        setValidated(true);
+        return;
+      }
+      setAuthState("guest");
+      router.replace("/login" as Href);
+    });
+
+    return () => { active = false; };
+  }, [pathname, router]);
+
+  const allowed = isMikuPublicRoute(pathname)
+    || (validated && canAccessMikuRoute(pathname, authState));
+
+  if (allowed) return null;
+  return (
+    <View style={[StyleSheet.absoluteFill, { backgroundColor: BOOT_BACKGROUND, alignItems: "center", justifyContent: "center" }]} pointerEvents="auto" accessible accessibilityViewIsModal>
+      <Text style={{ color: "#B9F6CA", fontSize: 16 }}>Verificando sesión…</Text>
+    </View>
+  );
+}
 
 export const unstable_settings = {
   anchor: "(tabs)",
@@ -74,11 +134,13 @@ export default function RootLayout() {
     <GestureHandlerRootView style={{ flex: 1, backgroundColor: BOOT_BACKGROUND }}>
       <trpc.Provider client={trpcClient} queryClient={queryClient}>
         <QueryClientProvider client={queryClient}>
-          <Stack screenOptions={{ headerShown: false }}>
-            <Stack.Screen name="(tabs)" />
-            <Stack.Screen name="login" />
-            <Stack.Screen name="oauth/callback" />
-          </Stack>
+          <RouteAccessGate>
+            <Stack screenOptions={{ headerShown: false }}>
+              <Stack.Screen name="(tabs)" />
+              <Stack.Screen name="login" />
+              <Stack.Screen name="oauth/callback" />
+            </Stack>
+          </RouteAccessGate>
           <StatusBar style="light" />
         </QueryClientProvider>
       </trpc.Provider>

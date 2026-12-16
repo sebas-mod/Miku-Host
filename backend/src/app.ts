@@ -270,7 +270,14 @@ export async function buildApp({ pool, config, logger = false }: AppOptions): Pr
     return reply.send({ ok: true });
   });
 
-  app.get("/health", async () => ({ ok: true, service: "miku-host-api", timestamp: new Date().toISOString() }));
+  app.get("/health", async (_request, reply) => {
+    try {
+      await pool.query("SELECT 1");
+      return { ok: true, service: "miku-host-api", database: "connected", timestamp: new Date().toISOString() };
+    } catch {
+      return reply.code(503).send({ ok: false, service: "miku-host-api", database: "unavailable" });
+    }
+  });
 
   app.post<{ Body: unknown }>("/auth/register", {
     config: { rateLimit: { max: 5, timeWindow: "15 minutes" } },
