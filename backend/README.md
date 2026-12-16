@@ -42,6 +42,14 @@ En producción, establece `NODE_ENV=production`, los dos DSN separados con TLS v
 
 Para la etapa 2, `SUSPEND_BOTS` queda registrado como permiso, pero el módulo de bots se agrega más adelante. Solicitudes de contraseña olvidada requieren un proveedor de correo/entrega de enlaces; el flujo de emisión no se activa hasta configurar esa dependencia.
 
+## Rutas de etapa 3
+
+- `GET /credits/transactions?limit=50&offset=0`: historial autenticado de la cuenta propia. `limit` acepta 1–100 y `offset` 0–10000.
+- `GET /credits/transactions/:transactionId`: detalle propio; una transacción ajena responde `404`.
+- `GET /admin/credits/transactions?username=&kind=&limit=50&offset=0`: consulta global, solo OWNER; admite filtros por usuario y tipo.
+- `GET /admin/credits/transactions/:transactionId`: detalle global con asientos, solo OWNER.
+- `POST /admin/credits/adjust`: solo OWNER. Requiere `Idempotency-Key` (16–200 caracteres) y cuerpo `{ "username", "direction": "CREDIT"|"DEBIT", "amount": 1..10000, "reason" }`. La razón tiene 3–280 caracteres. El movimiento es balanceado, inmutable y auditado; el débito no permite saldo negativo.
+
 ## Límites del entorno actual
 
 Este entorno de desarrollo no tiene PostgreSQL local ni una instancia externa conectada. El TypeScript y las pruebas unitarias se pueden ejecutar aquí. Las migraciones y las transacciones reales requieren `MIGRATION_DATABASE_URL` configurada por quien despliegue el backend. El starter de Expo usa su propio servicio Express en el puerto 3000; no se modifica en esta etapa.

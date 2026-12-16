@@ -8,7 +8,7 @@ import type { BackendConfig } from "./config";
 import { inTransaction } from "./db";
 import { writeAudit } from "./audit";
 import { assertPasswordShape, hashOpaqueToken, hashPassword, issueOpaqueToken, signAccessToken, verifyAccessToken, verifyPassword } from "./security";
-import { grantSchema, isGrantWithinPolicy, loginSchema, maxGrantForRole, registerSchema, subAdminSchema } from "./validation";
+import { adjustmentSchema, grantSchema, isGrantWithinPolicy, loginSchema, maxGrantForRole, registerSchema, subAdminSchema, transactionListSchema } from "./validation";
 
 const DUMMY_HASH = "$2b$12$QZ6S8JYJwSMQ5gCEttYOE.lq30yQz04yxr.mZmFsPxGUayJzW3aN6";
 const permissionForRole: Record<string, string> = {
@@ -147,6 +147,7 @@ export async function buildApp({ pool, config, logger = false }: AppOptions): Pr
     const permissions = new Set(permissionRows.rows.map((row) => permissionForRole[row.permission] ?? row.permission));
     if (user.role === "OWNER") {
       permissions.add("credits.grant");
+      permissions.add("credits.adjust");
       permissions.add("users.view");
       permissions.add("roles.manage");
       permissions.add("audit.view");
@@ -506,6 +507,174 @@ export async function buildApp({ pool, config, logger = false }: AppOptions): Pr
        WHERE a.user_id = $1 ORDER BY e.created_at DESC LIMIT $2`, [request.principal!.userId, limit],
     );
     return { entries: result.rows };
+  });
+
+  app.get("/credits/transactions", { preHandler: requireAuth }, async (request) => {
+    const parsed = transactionListSchema.safeParse(request.query);
+    if (!parsed.success) throw new ApiError(400, "Filtros de transacción inválidos", "VALIDATION_ERROR");
+    const result = await pool.query(
+      `SELECT t.id AS "transactionId", t.kind, e.amount AS "amountMk", t.reason,
+              t.created_at AS "createdAt", t.created_by AS "createdBy",
+              actor.username AS "actorUsername"
+       FROM accounts a
+       JOIN ledger_entries e ON e.account_id = a.id
+       JOIN ledger_txns t ON t.id = e.txn_id
+       LEFT JOIN users actor ON actor.id = t.created_by
+       WHERE a.user_id = $1
+       ORDER BY t.created_at DESC, t.id DESC
+       LIMIT $2 OFFSET $3`,
+      [request.principal!.userId, parsed.data.limit, parsed.data.offset],
+    );
+    return { transactions: result.rows, limit: parsed.data.limit, offset: parsed.data.offset };
+  });
+
+  app.get<{ Params: { transactionId: string } }>("/credits/transactions/:transactionId", { preHandler: requireAuth }, async (request) => {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(request.params.transactionId)) {
+      throw new ApiError(400, "Identificador de transacción inválido", "VALIDATION_ERROR");
+    }
+    const result = await pool.query(
+      `SELECT t.id AS "transactionId", t.kind, e.amount AS "amountMk", t.reason,
+              t.created_at AS "createdAt", t.created_by AS "createdBy",
+              actor.username AS "actorUsername"
+       FROM accounts a
+       JOIN ledger_entries e ON e.account_id = a.id
+       JOIN ledger_txns t ON t.id = e.txn_id
+       LEFT JOIN users actor ON actor.id = t.created_by
+       WHERE a.user_id = $1 AND t.id = $2`,
+      [request.principal!.userId, request.params.transactionId],
+    );
+    if (!result.rowCount) throw new ApiError(404, "Transacción no encontrada", "TRANSACTION_NOT_FOUND");
+    return result.rows[0];
+  });
+
+  app.get("/admin/credits/transactions", { preHandler: requirePermission("audit.view") }, async (request) => {
+    const parsed = transactionListSchema.safeParse(request.query);
+    if (!parsed.success) throw new ApiError(400, "Filtros de transacción inválidos", "VALIDATION_ERROR");
+    const values: unknown[] = [];
+    const where: string[] = [];
+    if (parsed.data.username) {
+      values.push(parsed.data.username);
+      where.push(`EXISTS (
+        SELECT 1 FROM ledger_entries filter_entry
+        JOIN accounts filter_account ON filter_account.id = filter_entry.account_id
+        JOIN users filter_user ON filter_user.id = filter_account.user_id
+        WHERE filter_entry.txn_id = t.id AND filter_user.username = $${values.length}
+      )`);
+    }
+    if (parsed.data.kind) {
+      values.push(parsed.data.kind);
+      where.push(`t.kind = $${values.length}`);
+    }
+    values.push(parsed.data.limit, parsed.data.offset);
+    const result = await pool.query(
+      `SELECT t.id AS "transactionId", t.kind, t.reason, t.created_at AS "createdAt",
+              t.created_by AS "createdBy", actor.username AS "actorUsername",
+              count(e.id)::integer AS "entryCount",
+              COALESCE(jsonb_agg(jsonb_build_object(
+                'accountType', a.account_type,
+                'username', account_user.username,
+                'amountMk', e.amount
+              ) ORDER BY e.id) FILTER (WHERE e.id IS NOT NULL), '[]'::jsonb) AS entries
+       FROM ledger_txns t
+       LEFT JOIN users actor ON actor.id = t.created_by
+       LEFT JOIN ledger_entries e ON e.txn_id = t.id
+       LEFT JOIN accounts a ON a.id = e.account_id
+       LEFT JOIN users account_user ON account_user.id = a.user_id
+       ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+       GROUP BY t.id, actor.username
+       ORDER BY t.created_at DESC, t.id DESC
+       LIMIT $${values.length - 1} OFFSET $${values.length}`,
+      values,
+    );
+    return { transactions: result.rows, limit: parsed.data.limit, offset: parsed.data.offset };
+  });
+
+  app.get<{ Params: { transactionId: string } }>("/admin/credits/transactions/:transactionId", { preHandler: requirePermission("audit.view") }, async (request) => {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(request.params.transactionId)) {
+      throw new ApiError(400, "Identificador de transacción inválido", "VALIDATION_ERROR");
+    }
+    const txn = await pool.query(
+      `SELECT t.id AS "transactionId", t.kind, t.reason, t.created_at AS "createdAt",
+              t.created_by AS "createdBy", actor.username AS "actorUsername", t.request_id AS "requestId"
+       FROM ledger_txns t LEFT JOIN users actor ON actor.id = t.created_by WHERE t.id = $1`,
+      [request.params.transactionId],
+    );
+    if (!txn.rowCount) throw new ApiError(404, "Transacción no encontrada", "TRANSACTION_NOT_FOUND");
+    const entries = await pool.query(
+      `SELECT a.account_type AS "accountType", u.username, e.amount AS "amountMk"
+       FROM ledger_entries e JOIN accounts a ON a.id = e.account_id
+       LEFT JOIN users u ON u.id = a.user_id
+       WHERE e.txn_id = $1 ORDER BY e.id`, [request.params.transactionId],
+    );
+    return { ...txn.rows[0], entries: entries.rows };
+  });
+
+  app.post<{ Body: unknown }>("/admin/credits/adjust", { preHandler: requirePermission("credits.adjust") }, async (request) => {
+    const parsed = adjustmentSchema.safeParse(request.body);
+    if (!parsed.success) throw new ApiError(400, "Datos de ajuste inválidos", "VALIDATION_ERROR");
+    const idempotencyKey = request.headers["idempotency-key"];
+    if (typeof idempotencyKey !== "string" || idempotencyKey.length < 16 || idempotencyKey.length > 200) {
+      throw new ApiError(400, "Idempotency-Key debe tener entre 16 y 200 caracteres", "IDEMPOTENCY_KEY_INVALID");
+    }
+    const actor = request.principal!;
+    const directionAmount = parsed.data.direction === "CREDIT" ? parsed.data.amount : -parsed.data.amount;
+    const metadata = (recipientUserId: string) => ({
+      actorUserId: actor.userId, recipientUserId, direction: parsed.data.direction,
+      amount: parsed.data.amount, reason: parsed.data.reason,
+    });
+    const replay = async (db: Pool | PoolClient, recipientUserId: string) => {
+      const existing = await db.query<{ id: string; created_by: string; metadata: Record<string, unknown> }>(
+        "SELECT id, created_by, metadata FROM ledger_txns WHERE idempotency_key = $1 AND created_by = $2",
+        [idempotencyKey, actor.userId],
+      );
+      if (!existing.rows[0]) return null;
+      const stored = existing.rows[0].metadata ?? {};
+      const requested = metadata(recipientUserId);
+      const same = existing.rows[0].created_by === actor.userId
+        && stored.actorUserId === requested.actorUserId
+        && stored.recipientUserId === requested.recipientUserId
+        && stored.direction === requested.direction
+        && Number(stored.amount) === requested.amount
+        && stored.reason === requested.reason;
+      if (!same) throw new ApiError(409, "La clave de idempotencia ya se usó para otro ajuste", "IDEMPOTENCY_CONFLICT");
+      const balance = await db.query<{ balance: string }>("SELECT balance FROM accounts WHERE user_id = $1", [recipientUserId]);
+      return { ok: true, duplicate: true, transactionId: existing.rows[0].id, balanceMk: Number(balance.rows[0]?.balance ?? 0) };
+    };
+    try {
+      return await inTransaction(pool, async (client) => {
+        const owner = await client.query<{ role: string }>("SELECT role FROM users WHERE id = $1 AND status = 'ACTIVE' FOR UPDATE", [actor.userId]);
+        if (owner.rows[0]?.role !== "OWNER") throw new ApiError(403, "Solo el owner puede ajustar créditos", "FORBIDDEN");
+        const target = await client.query<{ id: string }>("SELECT id FROM users WHERE username = $1 AND status = 'ACTIVE' AND deleted_at IS NULL FOR UPDATE", [parsed.data.username]);
+        if (!target.rows[0]) throw new ApiError(404, "Usuario destino no encontrado", "USER_NOT_FOUND");
+        const prior = await replay(client, target.rows[0].id);
+        if (prior) return prior;
+        const account = await client.query<{ id: string }>("SELECT id FROM accounts WHERE user_id = $1", [target.rows[0].id]);
+        const mint = await client.query<{ id: string }>("SELECT id FROM accounts WHERE account_type = 'SYSTEM_MINT'");
+        if (!account.rows[0] || !mint.rows[0]) throw new ApiError(500, "Faltan cuentas contables del sistema", "LEDGER_NOT_READY");
+        const txn = await client.query<{ id: string }>(
+          `INSERT INTO ledger_txns(kind, created_by, reason, metadata, idempotency_key, request_id)
+           VALUES ('ADJUSTMENT', $1, $2, $3::jsonb, $4, $5) RETURNING id`,
+          [actor.userId, parsed.data.reason, JSON.stringify(metadata(target.rows[0].id)), idempotencyKey, request.id],
+        );
+        const userEntry = directionAmount;
+        await client.query(
+          "INSERT INTO ledger_entries(txn_id, account_id, amount) VALUES ($1, $2, $3), ($1, $4, $5)",
+          [txn.rows[0].id, mint.rows[0].id, -userEntry, account.rows[0].id, userEntry],
+        );
+        await writeAudit(client, { ...auditContext(request), actorId: actor.userId, actorRole: "OWNER", action: "credits.adjust", targetType: "user", targetId: target.rows[0].id, metadata: { amount: parsed.data.amount, direction: parsed.data.direction, reason: parsed.data.reason, transactionId: txn.rows[0].id } });
+        const balance = await client.query<{ balance: string }>("SELECT balance FROM accounts WHERE id = $1", [account.rows[0].id]);
+        return { ok: true, transactionId: txn.rows[0].id, username: parsed.data.username, amountMk: directionAmount, balanceMk: Number(balance.rows[0].balance) };
+      });
+    } catch (error) {
+      if ((error as { code?: string }).code === "23505") {
+        const target = await pool.query<{ id: string }>("SELECT id FROM users WHERE username = $1", [parsed.data.username]);
+        if (target.rows[0]) {
+          const prior = await replay(pool, target.rows[0].id);
+          if (prior) return prior;
+        }
+      }
+      throw error;
+    }
   });
 
   app.post("/credits/daily-reward", { preHandler: requireAuth }, async (request) => {

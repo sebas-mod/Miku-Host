@@ -25,6 +25,20 @@ export const grantSchema = z.object({
   reason: z.string().trim().max(280).optional(),
 }).strict();
 
+export const adjustmentSchema = z.object({
+  username: usernameSchema,
+  direction: z.enum(["CREDIT", "DEBIT"]),
+  amount: z.number().int().positive().max(10_000),
+  reason: z.string().trim().min(3).max(280),
+}).strict();
+
+export const transactionListSchema = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+  offset: z.coerce.number().int().min(0).max(10_000).default(0),
+  username: usernameSchema.optional(),
+  kind: z.enum(["ADMIN_GRANT", "DAILY_REWARD", "REFERRAL_BONUS", "BOT_RENT", "ADJUSTMENT", "REFUND"]).optional(),
+}).strict();
+
 export const subAdminSchema = z.object({
   username: usernameSchema,
   permissions: z.array(permissionSchema).max(3),
