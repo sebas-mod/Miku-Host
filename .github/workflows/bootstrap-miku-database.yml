@@ -30,21 +30,21 @@ jobs:
 
       - name: Validate required secrets are configured
         env:
-          MIGRATION_DATABASE_URL: ${{ secrets.MIKU_MIGRATION_DATABASE_URL }}
+          MIGRATION_DATABASE_URL: ${{ secrets.MIKUHOST }}
           OWNER_BOOTSTRAP_PASSWORD: ${{ secrets.MIKU_OWNER_BOOTSTRAP_PASSWORD }}
         run: |
-          test -n "$MIGRATION_DATABASE_URL" || { echo "Missing MIKU_MIGRATION_DATABASE_URL"; exit 1; }
+          test -n "$MIGRATION_DATABASE_URL" || { echo "Missing MIKUHOST"; exit 1; }
           test -n "$OWNER_BOOTSTRAP_PASSWORD" || { echo "Missing MIKU_OWNER_BOOTSTRAP_PASSWORD"; exit 1; }
 
       - name: Apply versioned database migrations
         env:
           NODE_ENV: production
-          MIGRATION_DATABASE_URL: ${{ secrets.MIKU_MIGRATION_DATABASE_URL }}
+          MIGRATION_DATABASE_URL: ${{ secrets.MIKUHOST }}
         run: pnpm backend:migrate
 
       - name: Create initial OWNER account
         env:
           NODE_ENV: production
-          DATABASE_URL: ${{ secrets.MIKU_MIGRATION_DATABASE_URL }}
+          DATABASE_URL: ${{ secrets.MIKUHOST }}
           OWNER_BOOTSTRAP_PASSWORD: ${{ secrets.MIKU_OWNER_BOOTSTRAP_PASSWORD }}
         run: pnpm backend:seed-owner
