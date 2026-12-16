@@ -9,6 +9,7 @@ import { inTransaction } from "./db";
 import { writeAudit } from "./audit";
 import { assertPasswordShape, hashOpaqueToken, hashPassword, issueOpaqueToken, signAccessToken, verifyAccessToken, verifyPassword } from "./security";
 import { adjustmentSchema, grantSchema, isGrantWithinPolicy, loginSchema, maxGrantForRole, registerSchema, subAdminSchema, transactionListSchema } from "./validation";
+import { registerHostBotRoutes } from "./host-bot";
 
 const DUMMY_HASH = "$2b$12$QZ6S8JYJwSMQ5gCEttYOE.lq30yQz04yxr.mZmFsPxGUayJzW3aN6";
 const permissionForRole: Record<string, string> = {
@@ -152,6 +153,7 @@ export async function buildApp({ pool, config, logger = false }: AppOptions): Pr
       permissions.add("roles.manage");
       permissions.add("audit.view");
       permissions.add("nodes.manage");
+      permissions.add("host.manage");
       permissions.add("bots.suspend");
     }
     request.principal = {
@@ -178,6 +180,8 @@ export async function buildApp({ pool, config, logger = false }: AppOptions): Pr
       return reply.code(403).send({ error: "No tienes permiso para esta acción", code: "FORBIDDEN" });
     }
   };
+
+  registerHostBotRoutes(app, { pool, ownerGuard: requirePermission("host.manage") });
 
   // VPS node control plane. Tokens are always returned once and only their SHA-256 hashes are persisted.
   app.post<{ Body: unknown }>("/admin/nodes/enrollments", {

@@ -137,6 +137,10 @@ export default function OwnerScreen() {
         <AdminLink icon="account-key-outline" label="Roles y administradores" onPress={() => router.push("/owner/roles" as Href)} />
         <Divider />
         <AdminLink icon="server-network" label="Nodos VPS" onPress={() => router.push("/owner/nodes" as Href)} />
+        {isOwner ? <>
+          <Divider />
+          <AdminLink icon="robot-outline" label="Host Ai-miku" onPress={() => router.push("/owner/host" as Href)} />
+        </> : null}
         <Divider />
         <AdminLink icon="clipboard-text-clock-outline" label="Auditoría de MK" onPress={() => router.push("/owner/audit" as Href)} />
       </MikuCard>

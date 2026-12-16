@@ -52,6 +52,15 @@ export type MikuNode = {
   createdAt: string;
 };
 export type MikuNodeEnrollment = { enrollmentToken: string; expiresAt: string };
+export type MikuHostBotCredential = {
+  id: string;
+  name: string;
+  createdAt: string;
+  expiresAt: string;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+};
+export type MikuHostBotEnrollment = { enrollmentToken: string; expiresAt: string };
 export type MikuAuditEvent = {
   id: number;
   requestId: string;
@@ -391,6 +400,23 @@ export class MikuApiClient {
   async revokeNode(nodeId: string): Promise<{ ok: boolean }> {
     return this.request(`/admin/nodes/${encodeURIComponent(nodeId)}/revoke`, {
       method: "POST", body: {}, authenticated: true,
+    });
+  }
+
+  async listHostBotCredentials(): Promise<MikuHostBotCredential[]> {
+    const result = await this.request<{ credentials: MikuHostBotCredential[] }>("/admin/host-bot/credentials", { authenticated: true });
+    return result.credentials;
+  }
+
+  async createHostBotEnrollment(name: string): Promise<MikuHostBotEnrollment> {
+    return this.request("/admin/host-bot/enrollments", {
+      method: "POST", body: { name: name.trim() }, authenticated: true,
+    });
+  }
+
+  async revokeHostBotCredential(credentialId: string): Promise<{ ok: boolean }> {
+    return this.request(`/admin/host-bot/credentials/${encodeURIComponent(credentialId)}/revoke`, {
+      method: "POST", authenticated: true,
     });
   }
 

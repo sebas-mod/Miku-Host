@@ -49,6 +49,16 @@ El endpoint `POST /nodes/heartbeat` acepta solo versión y métricas validadas; 
 
 No hay aún despliegues de bots desde GitHub, tareas tipadas/versionadas, workers aislados, límites por proceso, rotación de credencial, prueba de aislamiento ni prueba en un VPS real. No se habilita ejecución de terceros hasta diseñar y verificar aislamiento efectivo por bot. Migración, enrolamiento y heartbeat requieren una instancia PostgreSQL aislada y un agente conectado para pruebas de extremo a extremo; no se ejecutaron aquí.
 
+## Integración Ai-miku con Miku Host
+
+Ai-miku es un cliente HTTPS separado; no obtiene acceso directo a PostgreSQL/Neon. La API nunca acepta comandos de terminal ni ejecución de shell. Los plugins se limitan a alta de usuarios y concesión de MK, y están configurados como Owner-only y de conversación privada.
+
+El permiso `host.manage` se asigna únicamente al rol OWNER. La pantalla `app/owner/host.tsx` solicita códigos de enrolamiento de un solo uso, muestra metadatos de credenciales y permite revocarlas. `POST /admin/host-bot/enrollments` emite un código de diez minutos con `Cache-Control: no-store`; PostgreSQL conserva su SHA-256. `POST /host-bot/enroll` consume el código y devuelve una credencial `mhu_` de un año, también almacenada solo como hash. La lista Owner nunca devuelve tokens y la revocación invalida inmediatamente la credencial.
+
+La credencial del bot autoriza solo `POST /host-bot/users` y `POST /host-bot/credits/grant`. El alta crea una cuenta `USER`, genera una contraseña aleatoria y activa `must_change_password`; el usuario debe cambiarla antes de acceder al resto de la API. Los grants insertan entradas balanceadas en el ledger existente y requieren `Idempotency-Key`, por lo que un reintento con igual destinatario y monto no vuelve a acreditar MK. Cada alta, concesión, enrolamiento y revocación queda auditada sin guardar contraseñas ni tokens.
+
+La migración aditiva `backend/migrations/0003_host_bot_integration.sql`, las rutas y la pantalla están en el workspace local. Cuatro pruebas de rutas con `Fastify.inject` y un PostgreSQL simulado cubren código de un uso, hash de credencial, primer cambio de contraseña, idempotencia, denegación y revocación. La migración no se aplicó a Neon y la versión de API no se desplegó. Ai-miku no se instaló ni arrancó; su integración con Baileys y Termux real continúa sin validar.
+
 ## Seguridad, importación y límites
 
 La descarga GitHub, ZIP, variables y comandos Startup son superficies para ejecución de código. Un repositorio nuevo no se despliega sin aviso y confirmación. No se ejecuta código ajeno en el proceso principal de la app ni se comparte la sesión SQLite entre bots. El MVP mantiene importación y ejecución desactivadas hasta que exista aislamiento verificable y límites por proceso. No se guarda PAT, token de nodo o variables secretas en AsyncStorage, archivos de configuración o logs.
