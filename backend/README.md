@@ -53,3 +53,21 @@ Para la etapa 2, `SUSPEND_BOTS` queda registrado como permiso, pero el módulo d
 ## Límites del entorno actual
 
 Este entorno de desarrollo no tiene PostgreSQL local ni una instancia externa conectada. El TypeScript y las pruebas unitarias se pueden ejecutar aquí. Las migraciones y las transacciones reales requieren `MIGRATION_DATABASE_URL` configurada por quien despliegue el backend. El starter de Expo usa su propio servicio Express en el puerto 3000; no se modifica en esta etapa.
+
+## Plano de control VPS
+
+La migración `0002_vps_nodes.sql` crea `nodes`, `node_enrollments` y `node_credentials` con grants explícitos solo para esas tablas. Para aplicarla en despliegue, configura `MIGRATION_DATABASE_URL` en el entorno de migración y ejecuta `pnpm backend:migrate`; no requiere ni debe aplicarse desde el rol de runtime. No se ejecutó ninguna migración en este entorno.
+
+- `POST /admin/nodes/enrollments` (solo OWNER): cuerpo estricto `{ "name": "..." }`; token aleatorio de un uso con vigencia de 10 minutos. Devuelve `enrollmentId`, `enrollmentToken` y `expiresAt` una sola vez; solo se almacena SHA-256. Límite: 5 por IP cada 15 minutos.
+- `GET /admin/nodes` (solo OWNER): resumen sin credenciales. Estado `PENDING` sin heartbeat, `CONNECTED` si fue hace menos de 90 s, en otro caso `DISCONNECTED`; nodo revocado `REVOKED`.
+- `POST /admin/nodes/:nodeId/revoke` (solo OWNER): revoca el nodo y sus credenciales.
+- `POST /nodes/enroll`: recibe `{ "enrollmentToken", "agentVersion" }`, consume atómicamente un enrolamiento vigente y devuelve `{ "nodeId", "nodeToken" }` una sola vez. El token revocable queda hasheado y vence en un año. Los tokens inválidos, vencidos o repetidos generan una auditoría sin credenciales.
+- `POST /nodes/heartbeat`: requiere `Authorization: Bearer <nodeToken>` y acepta `{ "agentVersion", "cpuPercent"?, "memoryUsedMb"?, "memoryTotalMb"? }`. La versión admite hasta 64 caracteres; CPU 0–100 y memoria enteros no negativos con usado ≤ total. Rechaza credenciales expiradas/revocadas y nodos revocados. Los intentos inválidos quedan auditados con motivo no sensible; límite de 60 solicitudes por minuto.
+
+Las respuestas de emisión llevan `Cache-Control: no-store`. No se registran tokens ni payloads sensibles; el target de auditoría usa el patrón de ruta sin query strings y el filtrado de metadatos es recursivo con límites. Los tokens se devuelven una sola vez; las credenciales tienen expiración y revocación. El alta, el enrolamiento, sus denegaciones y la revocación quedan auditados sin secretos.
+
+El agente de control está en `backend/agent/`. Compílalo con `pnpm backend:agent:build`; su bundle es `dist/backend/agent.mjs`. Envía solo enrolamiento y heartbeats HTTPS con telemetría de CPU/RAM, guarda el token de nodo cifrado AES-256-GCM en el VPS y obtiene la clave/token de enrolamiento mediante archivos de credenciales del sistema. Consulta `backend/agent/README.md` para el ejemplo systemd. El proceso no ejecuta bots, shell, contenedores, repositorios ni comandos.
+
+El frontend Owner usa `GET /admin/nodes`, `POST /admin/nodes/enrollments` y `POST /admin/nodes/:nodeId/revoke`. El token de enrolamiento se muestra una sola vez en la app y vence a los 10 minutos; no se genera un comando de shell que lo exponga en el historial.
+
+`RemoteRunner` permanece fail-closed (`REMOTE_API_UNAVAILABLE`). No existe aún una cola de tareas o aislamiento de procesos por bot; no desplegar ni ejecutar código de terceros. La suite simula el ciclo de enrolamiento, hashing, heartbeat y revocación, pero no verifica una base PostgreSQL ni un VPS real. Para producción se necesita una instancia PostgreSQL aislada, la aplicación revisada de la migración y un servidor VPS de prueba.

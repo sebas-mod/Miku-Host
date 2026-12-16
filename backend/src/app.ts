@@ -173,11 +173,102 @@ export async function buildApp({ pool, config, logger = false }: AppOptions): Pr
     if (!request.principal?.permissions.has(permission)) {
       await writeAudit(pool, {
         ...auditContext(request), actorId: request.principal?.userId, actorRole: request.principal?.role,
-        action: permission, result: "DENIED", targetType: "route", targetId: request.url,
+        action: permission, result: "DENIED", targetType: "route", targetId: request.routeOptions?.url ?? request.url.split(/[?#]/, 1)[0],
       }).catch(() => undefined);
       return reply.code(403).send({ error: "No tienes permiso para esta acción", code: "FORBIDDEN" });
     }
   };
+
+  // VPS node control plane. Tokens are always returned once and only their SHA-256 hashes are persisted.
+  app.post<{ Body: unknown }>("/admin/nodes/enrollments", {
+    preHandler: requirePermission("nodes.manage"),
+    config: { rateLimit: { max: 5, timeWindow: "15 minutes" } },
+  }, async (request, reply) => {
+    const body = request.body;
+    if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length !== 1
+      || typeof (body as { name?: unknown }).name !== "string"
+      || !(body as { name: string }).name.trim() || (body as { name: string }).name.length > 80) {
+      throw new ApiError(400, "Se requiere únicamente {name} (1–80 caracteres)", "VALIDATION_ERROR");
+    }
+    const name = (body as { name: string }).name.trim();
+    const token = issueOpaqueToken();
+    const id = randomId();
+    const expiry = await inTransaction(pool, async (client) => {
+      await client.query("INSERT INTO node_enrollments(id, name, token_hash, expires_at, created_by) VALUES ($1, $2, $3, now() + interval '10 minutes', $4)", [id, name, hashOpaqueToken(token), request.principal!.userId]);
+      const exp = await client.query<{ expiresAt: Date }>("SELECT expires_at AS \"expiresAt\" FROM node_enrollments WHERE id = $1", [id]);
+      await writeAudit(client, { ...auditContext(request), actorId: request.principal!.userId, actorRole: "OWNER", action: "nodes.enrollment.create", targetType: "node_enrollment", targetId: id, metadata: { name } });
+      return exp.rows[0].expiresAt;
+    });
+    reply.header("Cache-Control", "no-store").code(201);
+    return { enrollmentId: id, enrollmentToken: token, expiresAt: expiry };
+  });
+
+  app.get("/admin/nodes", { preHandler: requirePermission("nodes.manage") }, async () => {
+    const result = await pool.query(`SELECT id, name, agent_version AS "agentVersion", last_heartbeat_at AS "lastHeartbeatAt",
+      cpu_percent::double precision AS "cpuPercent", memory_used_mb AS "memoryUsedMb", memory_total_mb AS "memoryTotalMb",
+      created_at AS "createdAt", revoked_at AS "revokedAt",
+      CASE WHEN revoked_at IS NOT NULL THEN 'REVOKED' WHEN last_heartbeat_at IS NULL THEN 'PENDING'
+           WHEN last_heartbeat_at > now() - interval '90 seconds' THEN 'CONNECTED' ELSE 'DISCONNECTED' END AS status
+      FROM nodes ORDER BY created_at DESC, id`);
+    return { nodes: result.rows };
+  });
+
+  app.post<{ Params: { nodeId: string } }>("/admin/nodes/:nodeId/revoke", { preHandler: requirePermission("nodes.manage") }, async (request) => {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(request.params.nodeId)) throw new ApiError(400, "Identificador de nodo inválido", "VALIDATION_ERROR");
+    const actor = request.principal!;
+    await inTransaction(pool, async (client) => {
+      const result = await client.query("UPDATE nodes SET revoked_at = COALESCE(revoked_at, now()), updated_at = now() WHERE id = $1 RETURNING id", [request.params.nodeId]);
+      if (!result.rowCount) throw new ApiError(404, "Nodo no encontrado", "NODE_NOT_FOUND");
+      await client.query("UPDATE node_credentials SET revoked_at = COALESCE(revoked_at, now()) WHERE node_id = $1 AND revoked_at IS NULL", [request.params.nodeId]);
+      await writeAudit(client, { ...auditContext(request), actorId: actor.userId, actorRole: "OWNER", action: "nodes.revoke", targetType: "node", targetId: request.params.nodeId });
+    });
+    return { ok: true };
+  });
+
+  app.post<{ Body: unknown }>("/nodes/enroll", { config: { rateLimit: { max: 10, timeWindow: "15 minutes" } } }, async (request, reply) => {
+    const b = request.body as { enrollmentToken?: unknown; agentVersion?: unknown } | null;
+    if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).length !== 2 || typeof b.enrollmentToken !== "string" || b.enrollmentToken.length < 32 || b.enrollmentToken.length > 128 || typeof b.agentVersion !== "string" || !b.agentVersion.trim() || b.agentVersion.length > 64) throw new ApiError(400, "Datos de enrolamiento inválidos", "VALIDATION_ERROR");
+    const nodeToken = issueOpaqueToken();
+    const outcome = await inTransaction(pool, async (client) => {
+      const enrollment = await client.query<{ id: string; name: string; createdBy: string }>("SELECT id, name, created_by AS \"createdBy\" FROM node_enrollments WHERE token_hash = $1 AND consumed_at IS NULL AND expires_at > now() FOR UPDATE", [hashOpaqueToken(b.enrollmentToken as string)]);
+      if (!enrollment.rows[0]) {
+        await writeAudit(client, { ...auditContext(request), action: "nodes.enroll.denied", result: "DENIED", targetType: "node_enrollment", metadata: { reason: "INVALID_OR_EXPIRED" } });
+        return { nodeId: null };
+      }
+      await client.query("UPDATE node_enrollments SET consumed_at = now() WHERE id = $1", [enrollment.rows[0].id]);
+      const node = await client.query<{ id: string }>("INSERT INTO nodes(name, agent_version) VALUES ($1, $2) RETURNING id", [enrollment.rows[0].name, (b.agentVersion as string).trim()]);
+      await client.query("INSERT INTO node_credentials(node_id, token_hash, expires_at) VALUES ($1, $2, now() + interval '365 days')", [node.rows[0].id, hashOpaqueToken(nodeToken)]);
+      await writeAudit(client, { ...auditContext(request), actorId: enrollment.rows[0].createdBy, actorRole: "OWNER", action: "nodes.enroll", targetType: "node", targetId: node.rows[0].id, metadata: { agentVersion: (b.agentVersion as string).trim() } });
+      return { nodeId: node.rows[0].id };
+    });
+    if (!outcome.nodeId) throw new ApiError(401, "Token de enrolamiento inválido o vencido", "INVALID_ENROLLMENT_TOKEN");
+    reply.header("Cache-Control", "no-store").code(201);
+    return { nodeId: outcome.nodeId, nodeToken };
+  });
+
+  app.post<{ Body: unknown }>("/nodes/heartbeat", { config: { rateLimit: { max: 60, timeWindow: "1 minute" } } }, async (request, reply) => {
+    const m = request.headers.authorization?.match(/^Bearer\s+(.+)$/i);
+    if (!m || m[1].length < 32 || m[1].length > 128) {
+      await writeAudit(pool, { ...auditContext(request), action: "nodes.heartbeat.denied", result: "DENIED", targetType: "node_credential", metadata: { reason: "INVALID_FORMAT" } }).catch(() => undefined);
+      throw new ApiError(401, "Credencial de nodo inválida", "INVALID_NODE_TOKEN");
+    }
+    const b = request.body as { agentVersion?: unknown; cpuPercent?: unknown; memoryUsedMb?: unknown; memoryTotalMb?: unknown } | null;
+    const validInt = (v: unknown) => Number.isSafeInteger(v) && (v as number) >= 0 && (v as number) <= 2_147_483_647;
+    if (!b || typeof b !== "object" || Array.isArray(b) || Object.keys(b).some(k => !["agentVersion", "cpuPercent", "memoryUsedMb", "memoryTotalMb"].includes(k))
+      || typeof b.agentVersion !== "string" || !b.agentVersion.trim() || b.agentVersion.length > 64
+      || (b.cpuPercent !== undefined && (typeof b.cpuPercent !== "number" || !Number.isFinite(b.cpuPercent) || b.cpuPercent < 0 || b.cpuPercent > 100))
+      || (b.memoryUsedMb !== undefined && !validInt(b.memoryUsedMb)) || (b.memoryTotalMb !== undefined && !validInt(b.memoryTotalMb))
+      || ((b.memoryUsedMb !== undefined) !== (b.memoryTotalMb !== undefined))
+      || (b.memoryUsedMb !== undefined && (b.memoryUsedMb as number) > (b.memoryTotalMb as number))) throw new ApiError(400, "Métricas de heartbeat inválidas", "VALIDATION_ERROR");
+    const result = await pool.query(`UPDATE node_credentials c SET last_used_at = now() FROM nodes n
+      WHERE c.node_id = n.id AND c.token_hash = $1 AND c.revoked_at IS NULL AND c.expires_at > now() AND n.revoked_at IS NULL RETURNING n.id`, [hashOpaqueToken(m[1])]);
+    if (!result.rows[0]) {
+      await writeAudit(pool, { ...auditContext(request), action: "nodes.heartbeat.denied", result: "DENIED", targetType: "node_credential", metadata: { reason: "INVALID_OR_REVOKED" } }).catch(() => undefined);
+      throw new ApiError(401, "Credencial de nodo inválida o revocada", "INVALID_NODE_TOKEN");
+    }
+    await pool.query(`UPDATE nodes SET agent_version = $1, cpu_percent = $2, memory_used_mb = $3, memory_total_mb = $4, last_heartbeat_at = now(), updated_at = now() WHERE id = $5 AND revoked_at IS NULL`, [b.agentVersion, b.cpuPercent ?? null, b.memoryUsedMb ?? null, b.memoryTotalMb ?? null, result.rows[0].id]);
+    return reply.send({ ok: true });
+  });
 
   app.get("/health", async () => ({ ok: true, service: "miku-host-api", timestamp: new Date().toISOString() }));
 
@@ -356,6 +447,46 @@ export async function buildApp({ pool, config, logger = false }: AppOptions): Pr
        WHERE u.id = $1 AND u.deleted_at IS NULL`, [principal.userId],
     );
     return result.rows[0];
+  });
+
+  app.get("/admin/overview", { preHandler: requirePermission("audit.view") }, async (request) => {
+    if (request.principal!.role !== "OWNER") throw new ApiError(403, "Solo el owner puede consultar el resumen global", "FORBIDDEN");
+    const result = await pool.query<{
+      userCount: string; subAdminCount: string; creditsGrantedTodayMk: string;
+    }>(
+      `SELECT
+         (SELECT count(*)::text FROM users WHERE deleted_at IS NULL) AS "userCount",
+         (SELECT count(*)::text FROM users WHERE role = 'SUB_ADMIN' AND deleted_at IS NULL) AS "subAdminCount",
+         COALESCE((
+           SELECT sum(e.amount)::text
+           FROM ledger_entries e
+           JOIN ledger_txns t ON t.id = e.txn_id
+           JOIN accounts a ON a.id = e.account_id
+           WHERE a.account_type = 'USER' AND e.amount > 0 AND t.kind = 'ADMIN_GRANT'
+             AND t.created_at >= (date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')
+         ), '0') AS "creditsGrantedTodayMk"`,
+    );
+    const row = result.rows[0];
+    return {
+      userCount: Number(row?.userCount ?? 0),
+      subAdminCount: Number(row?.subAdminCount ?? 0),
+      creditsGrantedTodayMk: Number(row?.creditsGrantedTodayMk ?? 0),
+    };
+  });
+
+  app.get("/admin/sub-admins", { preHandler: requirePermission("roles.manage") }, async (request) => {
+    if (request.principal!.role !== "OWNER") throw new ApiError(403, "Solo el owner puede consultar el equipo administrativo", "FORBIDDEN");
+    const result = await pool.query(
+      `SELECT u.id, u.username, u.display_name AS "displayName", u.daily_grant_cap AS "dailyGrantCap",
+              u.created_at AS "createdAt",
+              COALESCE(array_agg(p.permission) FILTER (WHERE p.permission IS NOT NULL), ARRAY[]::text[]) AS permissions
+       FROM users u
+       LEFT JOIN user_permissions p ON p.user_id = u.id
+       WHERE u.role = 'SUB_ADMIN' AND u.deleted_at IS NULL
+       GROUP BY u.id
+       ORDER BY u.created_at DESC, u.id`,
+    );
+    return { admins: result.rows };
   });
 
   app.get("/admin/users", { preHandler: requirePermission("users.view") }, async (request) => {

@@ -6,5 +6,13 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["src/**/*.ts", "scripts/**/*.ts", "../tests/backend.policy.test.ts", "../tests/backend.authz.test.ts"]
+  "include": [
+    "src/**/*.ts",
+    "scripts/**/*.ts",
+    "agent/**/*.ts",
+    "../tests/backend.agent-credentials.test.ts",
+    "../tests/backend.policy.test.ts",
+    "../tests/backend.authz.test.ts",
+    "../tests/backend.nodes.test.ts"
+  ]
 }

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Pool } from "pg";
 import { buildApp } from "../backend/src/app";
 import { loadConfig } from "../backend/src/config";
-import { signAccessToken } from "../backend/src/security";
+import { hashOpaqueToken, issueOpaqueToken, signAccessToken } from "../backend/src/security";
 
 const secret = "unit-test-secret-with-at-least-32-characters-long";
 
@@ -160,5 +160,129 @@ describe("server-side authorization", () => {
     } finally {
       await app.close();
     }
+  });
+
+  it("blocks non-owner access to global admin overview and sub-admin roster", async () => {
+    const query = vi.fn(async (sql: string) => {
+      if (sql.includes("FROM users u JOIN refresh_tokens")) {
+        return { rows: [{ id: "user-1", username: "pollito", role: "USER", must_change_password: false }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 0 };
+    });
+    const app = await buildApp({ pool: { query } as unknown as Pool, config: loadConfig({ NODE_ENV: "test", JWT_SECRET: secret }) });
+    try {
+      const token = await signAccessToken({ userId: "user-1", sessionId: "session-1", jwtSecret: secret });
+      const headers = { authorization: `Bearer ${token}` };
+      const overview = await app.inject({ method: "GET", url: "/admin/overview", headers });
+      const admins = await app.inject({ method: "GET", url: "/admin/sub-admins", headers });
+      expect(overview.statusCode).toBe(403);
+      expect(admins.statusCode).toBe(403);
+      expect(query.mock.calls.some(([sql]) => String(sql).includes('AS "userCount"'))).toBe(false);
+      expect(query.mock.calls.some(([sql]) => String(sql).includes("LEFT JOIN user_permissions p"))).toBe(false);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("returns Owner overview and sub-admin permissions from the authenticated database context", async () => {
+    const query = vi.fn(async (sql: string) => {
+      if (sql.includes("FROM users u JOIN refresh_tokens")) {
+        return { rows: [{ id: "owner-1", username: "owner", role: "OWNER", must_change_password: false }], rowCount: 1 };
+      }
+      if (sql.includes('AS "userCount"')) {
+        return { rows: [{ userCount: "8", subAdminCount: "2", creditsGrantedTodayMk: "150" }], rowCount: 1 };
+      }
+      if (sql.includes("LEFT JOIN user_permissions p")) {
+        return { rows: [{ id: "admin-1", username: "mod", displayName: "Moderador", dailyGrantCap: 200, permissions: ["VIEW_USERS"] }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 0 };
+    });
+    const app = await buildApp({ pool: { query } as unknown as Pool, config: loadConfig({ NODE_ENV: "test", JWT_SECRET: secret }) });
+    try {
+      const token = await signAccessToken({ userId: "owner-1", sessionId: "session-1", jwtSecret: secret });
+      const headers = { authorization: `Bearer ${token}` };
+      const overview = await app.inject({ method: "GET", url: "/admin/overview", headers });
+      const admins = await app.inject({ method: "GET", url: "/admin/sub-admins", headers });
+      expect(overview.statusCode).toBe(200);
+      expect(overview.json()).toEqual({ userCount: 8, subAdminCount: 2, creditsGrantedTodayMk: 150 });
+      expect(admins.statusCode).toBe(200);
+      expect(admins.json().admins[0]).toMatchObject({ id: "admin-1", username: "mod", dailyGrantCap: 200, permissions: ["VIEW_USERS"] });
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+describe("VPS node control-plane authorization", () => {
+  it("blocks non-Owner node listing and enrollment before any node data query", async () => {
+    const query = vi.fn(async (sql: string, _values?: unknown[]) => {
+      if (sql.includes("FROM users u JOIN refresh_tokens")) return { rows: [{ id: "user-1", username: "pollito", role: "USER", must_change_password: false }], rowCount: 1 };
+      return { rows: [], rowCount: 0 };
+    });
+    const app = await buildApp({ pool: { query } as unknown as Pool, config: loadConfig({ NODE_ENV: "test", JWT_SECRET: secret }) });
+    try {
+      const token = await signAccessToken({ userId: "user-1", sessionId: "session-1", jwtSecret: secret });
+      const headers = { authorization: `Bearer ${token}` };
+      expect((await app.inject({ method: "GET", url: "/admin/nodes?token=never-audit-this", headers })).statusCode).toBe(403);
+      expect((await app.inject({ method: "POST", url: "/admin/nodes/enrollments", headers, payload: { name: "node" } })).statusCode).toBe(403);
+      expect(query.mock.calls.some(([sql]) => /FROM nodes|INSERT INTO node_enrollments/.test(String(sql)))).toBe(false);
+      const deniedAudit = query.mock.calls.find(([sql, values]) => String(sql).includes("INSERT INTO audit_log") && (values as unknown[] | undefined)?.[3] === "nodes.manage");
+      expect(deniedAudit?.[1]?.[5]).toBe("/admin/nodes");
+      expect(JSON.stringify(deniedAudit?.[1])).not.toContain("never-audit-this");
+    } finally { await app.close(); }
+  });
+
+  it("rejects invalid or absent node bearer credentials without attempting a heartbeat", async () => {
+    const query = vi.fn(async (sql: string, _values?: unknown[]) => {
+      if (sql.includes("FROM users u JOIN refresh_tokens")) return { rows: [{ id: "owner-1", username: "owner", role: "OWNER", must_change_password: false }], rowCount: 1 };
+      return { rows: [], rowCount: 0 };
+    });
+    const app = await buildApp({ pool: { query } as unknown as Pool, config: loadConfig({ NODE_ENV: "test", JWT_SECRET: secret }) });
+    try {
+      expect((await app.inject({ method: "POST", url: "/nodes/heartbeat", payload: { agentVersion: "test" } })).statusCode).toBe(401);
+      const rejectedToken = "x".repeat(48);
+      expect((await app.inject({ method: "POST", url: "/nodes/heartbeat", headers: { authorization: `Bearer ${rejectedToken}` }, payload: { agentVersion: "test" } })).statusCode).toBe(401);
+      expect(query.mock.calls.some(([sql]) => String(sql).includes("UPDATE nodes SET agent_version"))).toBe(false);
+      const deniedAudits = query.mock.calls.filter(([sql]) => String(sql).includes("INSERT INTO audit_log"));
+      expect(deniedAudits.length).toBe(2);
+      expect(deniedAudits.every(([, values]) => !JSON.stringify(values).includes(rejectedToken))).toBe(true);
+    } finally { await app.close(); }
+  });
+
+  it("accepts a valid hashed node credential and returns JSON heartbeat acknowledgement", async () => {
+    const nodeToken = issueOpaqueToken();
+    const query = vi.fn(async (sql: string, values?: unknown[]) => {
+      if (sql.includes("UPDATE node_credentials c SET last_used_at")) {
+        expect(Buffer.isBuffer(values?.[0])).toBe(true);
+        expect((values?.[0] as Buffer).equals(hashOpaqueToken(nodeToken))).toBe(true);
+        return { rows: [{ id: "node-1" }], rowCount: 1 };
+      }
+      if (sql.includes("UPDATE nodes SET agent_version")) {
+        expect(values).toEqual(["1.0.0", 12.5, 512, 2048, "node-1"]);
+        return { rows: [], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 0 };
+    });
+    const app = await buildApp({ pool: { query } as unknown as Pool, config: loadConfig({ NODE_ENV: "test", JWT_SECRET: secret }) });
+    try {
+      const response = await app.inject({
+        method: "POST", url: "/nodes/heartbeat", headers: { authorization: `Bearer ${nodeToken}` },
+        payload: { agentVersion: "1.0.0", cpuPercent: 12.5, memoryUsedMb: 512, memoryTotalMb: 2048 },
+      });
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual({ ok: true });
+    } finally { await app.close(); }
+  });
+
+  it("validates heartbeat metrics before token lookup", async () => {
+    const query = vi.fn(async (sql: string) => sql.includes("FROM users u JOIN refresh_tokens")
+      ? { rows: [{ id: "owner-1", username: "owner", role: "OWNER", must_change_password: false }], rowCount: 1 }
+      : { rows: [], rowCount: 0 });
+    const app = await buildApp({ pool: { query } as unknown as Pool, config: loadConfig({ NODE_ENV: "test", JWT_SECRET: secret }) });
+    try {
+      const response = await app.inject({ method: "POST", url: "/nodes/heartbeat", headers: { authorization: `Bearer ${"x".repeat(48)}` }, payload: { agentVersion: "v1", cpuPercent: 20, memoryUsedMb: 20, memoryTotalMb: 10 } });
+      expect(response.statusCode).toBe(400);
+      expect(query.mock.calls.some(([sql]) => String(sql).includes("UPDATE node_credentials"))).toBe(false);
+    } finally { await app.close(); }
   });
 });

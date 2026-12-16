@@ -1,18 +1,41 @@
 import type { Pool, PoolClient } from "pg";
 
 type Queryable = Pick<Pool | PoolClient, "query">;
-const SENSITIVE_KEY = /(pass(word)?|token|secret|authorization|api[-_]?key|credential)/i;
+const SENSITIVE_KEY = /(pass(word)?|passwd|token|secret|authorization|api[-_]?key|credential|cookie|session)/i;
+const MAX_DEPTH = 4;
+const MAX_ENTRIES = 50;
 
 export function sanitizeAuditMetadata(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return sanitizeRecord(value as Record<string, unknown>, 0, new WeakSet()) ?? {};
+}
+
+function sanitizeRecord(value: Record<string, unknown>, depth: number, seen: WeakSet<object>): Record<string, unknown> | undefined {
+  if (depth > MAX_DEPTH || seen.has(value)) return undefined;
+  seen.add(value);
   const out: Record<string, unknown> = {};
-  for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
+  for (const [key, raw] of Object.entries(value).slice(0, MAX_ENTRIES)) {
     if (SENSITIVE_KEY.test(key)) continue;
-    if (typeof raw === "string") out[key] = raw.slice(0, 500);
-    else if (typeof raw === "number" || typeof raw === "boolean" || raw === null) out[key] = raw;
-    else if (Array.isArray(raw)) out[key] = raw.slice(0, 50).map((item) => typeof item === "string" ? item.slice(0, 100) : item);
+    const clean = sanitizeValue(raw, depth + 1, seen);
+    if (clean !== undefined) out[key] = clean;
   }
+  seen.delete(value);
   return out;
+}
+
+function sanitizeValue(value: unknown, depth: number, seen: WeakSet<object>): unknown {
+  if (typeof value === "string") return value.slice(0, 500);
+  if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
+  if (typeof value === "boolean" || value === null) return value;
+  if (depth > MAX_DEPTH || !value || typeof value !== "object") return undefined;
+  if (Array.isArray(value)) {
+    if (seen.has(value)) return undefined;
+    seen.add(value);
+    const clean = value.slice(0, MAX_ENTRIES).map((item) => sanitizeValue(item, depth + 1, seen)).filter((item) => item !== undefined);
+    seen.delete(value);
+    return clean;
+  }
+  return sanitizeRecord(value as Record<string, unknown>, depth, seen);
 }
 
 export async function writeAudit(

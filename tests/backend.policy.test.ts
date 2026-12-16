@@ -60,4 +60,11 @@ describe("audit redaction", () => {
     const clean = sanitizeAuditMetadata({ username: "Pollito", password: "do-not-store", github_token: "hidden", reason: "x".repeat(700) });
     expect(clean).toEqual({ username: "Pollito", reason: "x".repeat(500) });
   });
+
+  it("redacts sensitive keys recursively inside objects and arrays", () => {
+    const clean = sanitizeAuditMetadata({
+      details: { sessionId: "private", note: "safe", items: [{ password: "hidden", value: "kept" }, { nested: { api_key: "hidden", label: "ok" } }] },
+    });
+    expect(clean).toEqual({ details: { note: "safe", items: [{ value: "kept" }, { nested: { label: "ok" } }] } });
+  });
 });

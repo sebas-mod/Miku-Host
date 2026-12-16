@@ -7,6 +7,12 @@
       "nativewind/types",
       "expo/types"
     ],
+    "moduleSuffixes": [
+      ".android",
+      ".native",
+      ".web",
+      ""
+    ],
     "paths": {
       "@/*": [
         "./*"

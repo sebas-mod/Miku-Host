@@ -30,8 +30,7 @@ const env = {
   // App branding - update these values directly (do not use env vars)
   appName: "Miku Host",
   appSlug: "miku-host",
-  // S3 URL of the app logo - set this to the URL returned by generate_image when creating custom logo
-  // Leave empty to use the default icon from assets/images/icon.png
+  // Project-logo metadata is synced from this committed local image on checkpoint.
   logoUrl: "./assets/images/icon.png",
   scheme: schemeFromBundleId,
   iosBundleId: bundleId,
@@ -57,6 +56,7 @@ const publicRuntime = {
     process.env.EXPO_PUBLIC_APP_ID ??
     "",
   apiBaseUrl: process.env.EXPO_PUBLIC_API_BASE_URL ?? "",
+  mikuApiBaseUrl: process.env.EXPO_PUBLIC_MIKU_API_BASE_URL ?? process.env.MIKU_API_BASE_URL ?? "",
 };
 
 const config: ExpoConfig = {
@@ -77,7 +77,7 @@ const config: ExpoConfig = {
   },
   android: {
     adaptiveIcon: {
-      backgroundColor: "#E6F4FE",
+      backgroundColor: "#0A0507",
       foregroundImage: "./assets/images/android-icon-foreground.png",
       backgroundImage: "./assets/images/android-icon-background.png",
       monochromeImage: "./assets/images/android-icon-monochrome.png",
@@ -106,6 +106,7 @@ const config: ExpoConfig = {
   },
   plugins: [
     "expo-asset",
+    "expo-sqlite",
     "expo-router",
     [
       "expo-audio",
@@ -126,9 +127,9 @@ const config: ExpoConfig = {
         image: "./assets/images/splash-icon.png",
         imageWidth: 200,
         resizeMode: "contain",
-        backgroundColor: "#ffffff",
+        backgroundColor: "#0A0507",
         dark: {
-          backgroundColor: "#000000",
+          backgroundColor: "#0A0507",
         },
       },
     ],

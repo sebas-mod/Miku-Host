@@ -1,25 +1,71 @@
 # Arquitectura de Miku Host
 
-## Base de proyecto
+## Decisión de plataforma
 
-La app conserva el starter gestionado Expo Router, React Native, TypeScript y NativeWind. La API Express/tRPC y Drizzle/MySQL que vienen con el starter sirven a Preview y no son el backend de Miku Host. El backend de producto se implementa en `backend/` como servicio Fastify independiente, usa PostgreSQL externo por `DATABASE_URL` y escucha en puerto 3001 en desarrollo. No se envían contraseñas ni credenciales reales a la configuración del repositorio.
+La app conserva el starter gestionado de Expo Router, React Native, TypeScript y NativeWind, en `/home/ubuntu/miku-host`. La interfaz se divide en rutas Expo y componentes de marca. El proceso Express/tRPC y Drizzle/MySQL del starter queda reservado para Preview y funciones propias del template. El backend de producto continúa como servicio Fastify independiente con PostgreSQL externo vía `DATABASE_URL`.
 
-## Capas del backend
+El proyecto usa Expo SDK 58 y React Native 0.88. Desde Expo SDK 55, React Native New Architecture es obligatoria. Las pantallas móviles funcionan en el runtime Expo; servicios Android, el motor Node integrado y un APK se validan con un development build nativo.
 
-`backend/src/app.ts` registra plugins y rutas en Fastify. `backend/src/plugins/` valida JWT y permisos con lecturas actuales de PostgreSQL. `backend/src/modules/` separa autenticación, usuarios, roles, créditos y auditoría. `backend/src/db/` contiene acceso a PostgreSQL y migraciones versionadas. La lógica de MK se ejecuta dentro de una transacción SQL con bloqueo de cuenta y usa un ledger de doble entrada inmutable. El `OWNER_BOOTSTRAP_PASSWORD` solo entra desde el entorno al inicializador.
+## Arquitectura de aplicación
 
-## Sesiones y autorización
+La barra principal presenta seis pestañas: Panel, Host, Wallet, Guías, Alertas y Perfil. Rutas secundarias cubren Login, vinculación, Startup, consola, Owner, roles, detalle de guías y nodos. Los estilos compartidos están en `components/miku/ui.tsx`, los colores y fuentes en `Miku`, y el catálogo ficticio en `constants/miku-demo.ts`. Todo saldo, actividad y estado de bot que aún no venga de APIs reales queda rotulado como muestra.
 
-El access JWT dura 15 minutos y solo contiene identidad y sesión. El refresh token opaco se guarda en la base como hash SHA-256 y rota con detección de reutilización. Cada ruta protegida vuelve a leer usuario, estado y permisos; el rol incluido en un JWT nunca autoriza por sí solo. El cambio de contraseña inicial restringe las rutas disponibles hasta completar la acción.
+`components/miku/ui.tsx` centraliza pantallas, marca, títulos, tarjetas, botones, insignias e iconos. Las tarjetas y botones usan cortes angulares; el set de seis iconos nativos lleva el monograma MH existente, sin ilustraciones con derechos de autor. `app/_layout.tsx` carga Orbitron y Rajdhani. El selector de modo y las páginas consumen servicios tipados; no deben importar el runtime Node ni el agente VPS directamente.
 
-## Integración de aplicación
+## Contrato de ejecución de bots
 
-El frontend se integra en la etapa 5. Consumirá HTTPS mediante un `ApiClient` y guardará el refresh token en el almacenamiento seguro del dispositivo. Las pantallas no implementan autorización: muestran u ocultan controles por comodidad, pero la decisión se aplica siempre en el backend.
+La abstracción `BotRunner` describe las operaciones comunes: leer estado, iniciar, detener, reiniciar, consultar logs y guardar configuración. `LocalRunner` representa el motor instalado en Android. `RemoteRunner` enruta acciones a un nodo VPS autenticado. La UI recibe el runner seleccionado desde una capa de aplicación y no conoce el transporte.
 
-## Privacidad y límites
+Un adaptador de demostración se usa solo para prototipos. No se debe marcar como conectado ni permitir que comandos de startup o consola ejecuten datos de ejemplo. La implementación final necesita contratos de tipos, estados de error y pruebas de ambos runners, más un contrato de eventos/versionado entre la app, la API y el daemon.
 
-Los logs redactan contraseñas, tokens, autorizaciones y valores secretos. El backend solo guarda hashes de refresh tokens; las contraseñas se guardan como bcrypt. El código no habilita ni modifica la base MySQL gestionada del starter. El entorno actual no incluye un servidor PostgreSQL local, de modo que las migraciones se verifican de forma estática y las pruebas de lógica usan dependencias aisladas hasta configurar una instancia externa.
+## Ejecución local y compatibilidad
 
-## Guía visual aprobada para las siguientes etapas
+La propuesta original combina `nodejs-mobile-react-native`, Baileys, Expo, un servicio foreground Android y SQLite. La validación documental detectó dos bloqueos antes de habilitar un bot real:
 
-La app usará negro cálido, tarjetas oscuras y rojo carmesí con texto verde claro. Orbitron se reserva para titulares y números; Rajdhani, para texto y controles. Los componentes tendrán cortes diagonales, alto contraste y áreas táctiles de 44 px o más. Las imágenes de personajes quedan como slots para que el usuario incorpore sus propios archivos.
+- La guía upstream de `nodejs-mobile-react-native` solicita un proyecto con código nativo, muestra el bridge `rn-bridge` tradicional y exige herramientas Android/NDK. Su changelog público identifica Node 18.20.4 como el runtime actual, con última actualización listada en octubre de 2024.
+- La documentación consultada de Baileys exige Node.js 20 o posterior. La guía de Expo confirma que SDK 55+ no permite desactivar New Architecture. El repositorio de Node.js Mobile no declara compatibilidad con React Native 0.88 ni New Architecture.
+
+Por ello, no se agrega todavía el paquete ni se finge una conexión local. Hace falta un prototipo nativo aislado que ejecute Baileys real y pruebe WebSocket, sesión, reconnect/backoff, ciclo de vida foreground, wake lock y consumo en un APK de desarrollo. Opciones técnicas: actualizar/forkear el runtime Node Mobile a Node 20+ y portarlo a New Architecture; adoptar un runtime embebido alternativo con soporte confirmado; o cambiar explícitamente el modelo a un daemon remoto. Ninguna opción se da por resuelta sin prueba en dispositivo.
+
+Para almacenamiento local, Expo SQLite conserva configuración y logs operativos; `expo-secure-store` conserva secretos/tokens. La copia de seguridad de la sesión WhatsApp debe seguir el modelo permitido por la biblioteca y almacenarse cifrada. El proyecto de Node Mobile desempaquetado se sobrescribe con actualizaciones y no debe ser el almacenamiento persistente.
+
+El servicio foreground debe declarar tipo de servicio, permisos y notificación persistente en Android, y exponer una acción para solicitar al sistema ignorar optimización de batería cuando aplique. Android puede terminar procesos por políticas del fabricante; la UI debe mostrar estado real, razón de desconexión y reintentos con backoff. La opción `Solo con WiFi` o `WiFi + datos` debe observar cambios de conectividad. Estas funciones no se verifican con Web Preview.
+
+## Backend y cuentas
+
+`backend/src/app.ts` contiene la API Fastify. `backend/src/plugins/` valida tokens, usuarios, estado y permisos en cada llamada. `backend/src/modules/` separa autenticación, usuarios, roles, créditos y auditoría. `backend/src/db/` contiene acceso PostgreSQL y migraciones. El ledger es append-only, de doble entrada, con ajustes idempotentes y restricciones de saldo no negativo.
+
+El access JWT tiene duración corta y el refresh token opaco se guarda como hash SHA-256 con rotación y detección de reutilización. El refresh token del cliente se guarda con `expo-secure-store`. Las claves de producto y `OWNER_BOOTSTRAP_PASSWORD` se mantienen solo en el servidor. Cambiar la apariencia de los paneles admin nunca sustituye las comprobaciones del backend.
+
+Etapa 6 añade un `ApiClient` HTTP que resuelve su URL desde la configuración pública de entorno, añade bearer access token, serializa renovaciones, trata `401/403`, invalida credenciales ante revocación y evita registrar secretos. El ledger personal consume `GET /credits/transactions` y `GET /credits/transactions/:transactionId`. La consola de OWNER consume `/admin/credits/transactions`; los ajustes usan `/admin/credits/adjust` con motivo e idempotency key. Las pantallas muestran roles/permisos entregados por la API y no guardan autoridad en el estado local.
+
+## Agente VPS y RemoteRunner
+
+Está implementada la primera capa del plano de control, no la ejecución de bots. La migración incremental `0002_vps_nodes.sql` crea `nodes`, `node_enrollments` y `node_credentials` con grants explícitos para el rol API. Owner emite un token de enrolamiento aleatorio de un uso con vigencia de 10 minutos; el backend guarda solo SHA-256 y lo devuelve con `Cache-Control: no-store`. El enrolamiento crea un token Bearer revocable, hasheado en PostgreSQL y con expiración de un año. La autorización Owner y la revocación se validan server-side y quedan auditadas.
+
+El endpoint `POST /nodes/heartbeat` acepta solo versión y métricas validadas; el estado `CONNECTED` deriva de un heartbeat recibido hace menos de 90 segundos. El agente separado `backend/agent/` usa HTTPS, timeout, rechaza redirecciones, lee secretos desde archivos de credenciales del sistema, rechaza enlaces simbólicos y permisos accesibles por grupo/otros, cifra el token de nodo en disco con AES-256-GCM y reporta CPU/RAM cada 30 segundos. Sus únicas operaciones son `/nodes/enroll` y `/nodes/heartbeat`: no ejecuta shell, Docker, instalaciones, procesos secundarios ni código de bots. `backend/agent/README.md` describe systemd y credenciales cifradas.
+
+`RemoteRunner` satisface la interfaz común pero rechaza todas las operaciones con `REMOTE_API_UNAVAILABLE`; no hay cola de tareas ni control de procesos. La app muestra nodos reales solo a una cuenta OWNER conectada al backend; sin sesión, no simula máquinas o métricas. El token de enrolamiento se muestra en pantalla una sola vez y expira; el UI no genera un comando que exponga el secreto en historial de shell.
+
+No hay aún despliegues de bots desde GitHub, tareas tipadas/versionadas, workers aislados, límites por proceso, rotación de credencial, prueba de aislamiento ni prueba en un VPS real. No se habilita ejecución de terceros hasta diseñar y verificar aislamiento efectivo por bot. Migración, enrolamiento y heartbeat requieren una instancia PostgreSQL aislada y un agente conectado para pruebas de extremo a extremo; no se ejecutaron aquí.
+
+## Seguridad, importación y límites
+
+La descarga GitHub, ZIP, variables y comandos Startup son superficies para ejecución de código. Un repositorio nuevo no se despliega sin aviso y confirmación. No se ejecuta código ajeno en el proceso principal de la app ni se comparte la sesión SQLite entre bots. El MVP mantiene importación y ejecución desactivadas hasta que exista aislamiento verificable y límites por proceso. No se guarda PAT, token de nodo o variables secretas en AsyncStorage, archivos de configuración o logs.
+
+Las MK son créditos internos sin cobros reales. El backend valida monto positivo, máximo por envío, topes diarios y permisos. OWNER y SUB_ADMIN se validan en servidor. Cambios administrativos quedan auditados; las rutas denegadas se registran sin query strings, y los metadatos sensibles se filtran recursivamente con límites de tamaño y profundidad. Fallos de enrolamiento y heartbeat registran motivos sin incluir credenciales y tienen límites de frecuencia.
+
+## Pruebas y despliegue
+
+`pnpm check`, `pnpm lint`, `pnpm test`, `pnpm backend:check`, `pnpm backend:build` y `pnpm backend:agent:build` pasan. La suite final tiene 56 pruebas aprobadas y 1 omitida. Cubre autorización de nodos, hashing de credenciales, enrolamiento de un solo uso, heartbeat, revocación, redacción de auditoría, rutas denegadas y permisos de archivos de credenciales contra pruebas aisladas/pools simulados; no sustituye PostgreSQL real. Falta un DSN aislado para migraciones y pruebas contra DB. Los procesos `api` y `metro` se administran con el runtime Webdev, no con `pnpm dev` ni procesos manuales.
+
+Los builds Android/APK/AAB se inician desde el Dashboard por el usuario. Un Web Preview no comprueba cámara, notificaciones, servicio foreground, permisos de batería, SQLite nativo ni enlaces deep-link. Antes de declarar la etapa 7 completa, hay que instalar un development build en un dispositivo, verificar navegación nativa y runner, revisar límites, y dejar listo el código fuente para el APK. No se afirma que un APK exista sin resultado real del build.
+
+## Guías de compatibilidad consultadas
+
+- [Node.js Mobile React Native: instalación y bridge](https://nodejs-mobile.github.io/docs/guide/guide-react-native/getting-started/)
+- [Node.js Mobile React Native: changelog upstream](https://github.com/nodejs-mobile/nodejs-mobile-react-native/blob/main/CHANGELOG.md)
+- [Expo: React Native New Architecture](https://docs.expo.dev/guides/new-architecture/)
+- [Expo SDK 58](https://expo.dev/changelog/sdk-58)
+- [Expo SQLite](https://docs.expo.dev/versions/latest/sdk/sqlite/)
+- [Baileys: requisitos y capacidades](https://baileys.wiki/introduction)
