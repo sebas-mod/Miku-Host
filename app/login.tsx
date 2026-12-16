@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { useEffect, useState } from "react";
+import { Animated, Easing, Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { Href, useRouter } from "expo-router";
 import MaterialCommunityIcons from "@expo/vector-icons/MaterialCommunityIcons";
 import { BrandMark, Eyebrow, Miku, MikuButton, MikuCard, MikuScreen } from "@/components/miku/ui";
@@ -7,12 +7,33 @@ import { MikuApiError, mikuApi } from "@/lib/miku-api/client";
 
 export default function LoginScreen() {
   const router = useRouter();
+  const [codeDrift] = useState(() => new Animated.Value(0));
+  const [titlePulse] = useState(() => new Animated.Value(0));
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [remember, setRemember] = useState(true);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+
+  useEffect(() => {
+    const nativeDriver = Platform.OS !== "web";
+    const drift = Animated.loop(Animated.sequence([
+      Animated.timing(codeDrift, { toValue: 1, duration: 7200, easing: Easing.inOut(Easing.sin), useNativeDriver: nativeDriver }),
+      Animated.timing(codeDrift, { toValue: 0, duration: 7200, easing: Easing.inOut(Easing.sin), useNativeDriver: nativeDriver }),
+    ]));
+    const pulse = Animated.loop(Animated.sequence([
+      Animated.timing(titlePulse, { toValue: 1, duration: 1800, easing: Easing.inOut(Easing.ease), useNativeDriver: nativeDriver }),
+      Animated.timing(titlePulse, { toValue: 0, duration: 1800, easing: Easing.inOut(Easing.ease), useNativeDriver: nativeDriver }),
+    ]));
+    drift.start();
+    pulse.start();
+    return () => { drift.stop(); pulse.stop(); };
+  }, [codeDrift, titlePulse]);
+
+  const driftLeft = codeDrift.interpolate({ inputRange: [0, 1], outputRange: [-8, 10] });
+  const driftRight = codeDrift.interpolate({ inputRange: [0, 1], outputRange: [9, -7] });
+  const titleOpacity = titlePulse.interpolate({ inputRange: [0, 1], outputRange: [0.9, 1] });
 
   const submit = async () => {
     if (!username.trim() || !password) {
@@ -33,8 +54,12 @@ export default function LoginScreen() {
 
   return (
     <MikuScreen contentStyle={styles.screen}>
+      <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.motionField}>
+        <Animated.Text style={[styles.codeLine, styles.codeLineTop, { transform: [{ translateX: driftLeft }] }]}>01  /  MIKU  /  HOST  /  10  /  BOT</Animated.Text>
+        <Animated.Text style={[styles.codeLine, styles.codeLineBottom, { transform: [{ translateX: driftRight }] }]}>MK-01  ·  SESSION READY  ·  0101</Animated.Text>
+      </View>
       <View style={styles.glow} />
-      <View style={styles.brand}><BrandMark size={58} /><Eyebrow>BOT HOSTING PLATFORM</Eyebrow><Text style={styles.title}>MIKU HOST</Text><Text style={styles.subtitle}>Tu centro de control para bots WhatsApp.</Text></View>
+      <View style={styles.brand}><BrandMark size={58} /><Eyebrow>BOT HOSTING PLATFORM</Eyebrow><Animated.Text style={[styles.title, { opacity: titleOpacity }]}>MIKU HOST</Animated.Text><Text style={styles.subtitle}>Tu centro de control para bots WhatsApp.</Text></View>
       <MikuCard style={styles.form}>
         <View style={styles.formTitle}><Text style={styles.formHeading}>Inicia sesión</Text><Text style={styles.formSub}>Continúa con tu cuenta de Miku Host.</Text></View>
         <View style={styles.field}><Text style={styles.label}>USUARIO</Text><TextInput value={username} onChangeText={setUsername} style={styles.input} placeholder="Tu usuario" placeholderTextColor="#668A74" autoCapitalize="none" autoCorrect={false} accessibilityLabel="Usuario" returnKeyType="next" /></View>
@@ -52,6 +77,10 @@ export default function LoginScreen() {
 
 const styles = StyleSheet.create({
   screen: { flexGrow: 1, justifyContent: "center", paddingTop: 34, paddingBottom: 34 },
+  motionField: { position: "absolute", top: 56, left: 0, right: 0, height: 190, overflow: "hidden", justifyContent: "space-between" },
+  codeLine: { position: "absolute", color: Miku.redSoft, opacity: 0.24, fontFamily: Miku.orbitronMedium, fontSize: 8, letterSpacing: 2 },
+  codeLineTop: { top: 12, left: 8 },
+  codeLineBottom: { top: 122, right: 8, color: Miku.green, opacity: 0.2 },
   glow: { position: "absolute", top: 45, left: -100, width: 300, height: 210, backgroundColor: "#1D0A11", borderRadius: 160, opacity: 0.8 },
   brand: { alignItems: "center", gap: 10, marginBottom: 26 },
   title: { color: Miku.text, fontFamily: Miku.orbitron, fontSize: 27, letterSpacing: 2 },
