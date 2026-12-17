@@ -113,6 +113,7 @@ type RequestOptions = {
 
 const REFRESH_TOKEN_KEY = "miku_host.refresh_token.v1";
 const DEVICE_ID_KEY = "miku_host.device_id.v1";
+const REMEMBERED_USERNAME_KEY = "miku_host.remembered_username.v1";
 
 export const DEFAULT_MIKU_API_BASE_URL = "https://miku-host-api.onrender.com";
 
@@ -185,6 +186,17 @@ export class MikuApiClient {
 
   get isConfigured(): boolean {
     try { baseUrlFrom(this.baseUrl); return true; } catch { return false; }
+  }
+
+  async getRememberedUsername(): Promise<string> {
+    if (!this.storage.persistent) return "";
+    return (await this.storage.getItem(REMEMBERED_USERNAME_KEY))?.trim() ?? "";
+  }
+
+  private async saveRememberedUsername(username: string, remember: boolean): Promise<void> {
+    if (!this.storage.persistent) return;
+    if (remember) await this.storage.setItem(REMEMBERED_USERNAME_KEY, username.trim());
+    else await this.storage.deleteItem(REMEMBERED_USERNAME_KEY);
   }
 
   private async send(path: string, options: RequestOptions, accessToken?: string): Promise<Response> {
@@ -297,6 +309,7 @@ export class MikuApiClient {
       body: { username: username.trim(), password, deviceId, deviceName: Platform.OS === "android" ? "Android" : Platform.OS },
     });
     await this.saveTokenResponse(tokens, remember);
+    await this.saveRememberedUsername(username, remember);
     return { user: tokens.user, mustChangePassword: tokens.mustChangePassword };
   }
 
@@ -307,6 +320,7 @@ export class MikuApiClient {
       body: { ...input, username: input.username.trim(), displayName: input.displayName.trim(), deviceId, deviceName: Platform.OS === "android" ? "Android" : Platform.OS },
     });
     await this.saveTokenResponse(tokens, remember);
+    await this.saveRememberedUsername(input.username, remember);
     return { user: tokens.user, mustChangePassword: tokens.mustChangePassword };
   }
 

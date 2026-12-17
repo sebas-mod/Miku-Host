@@ -52,11 +52,27 @@ describe("MikuApiClient", () => {
     const client = new MikuApiClient("https://api.example.test", fetcher, storage);
     await client.login("pollito", "a-test-password", true);
     expect(storage.values.get("miku_host.refresh_token.v1")).toBe("refresh-1");
+    expect(storage.values.get("miku_host.remembered_username.v1")).toBe("pollito");
+    expect(await client.getRememberedUsername()).toBe("pollito");
+    expect([...storage.values.values()]).not.toContain("a-test-password");
     const user = await client.getMe();
     expect(user.username).toBe("pollito");
     expect(calls.filter((call) => call.url.endsWith("/me")).map((call) => call.authorization)).toEqual(["Bearer access-1", "Bearer access-2"]);
     expect(JSON.parse(calls.find((call) => call.url.endsWith("/auth/refresh"))?.body ?? "{}")).toEqual({ refreshToken: "refresh-1" });
     expect(storage.values.get("miku_host.refresh_token.v1")).toBe("refresh-2");
+  });
+
+  it("no conserva usuario ni refresh token si Recordarme está desactivado", async () => {
+    const storage = memoryStore();
+    storage.values.set("miku_host.remembered_username.v1", "usuario-anterior");
+    const fetcher: typeof fetch = async (input) => String(input).endsWith("/auth/login")
+      ? json({ accessToken: "access-once", refreshToken: "refresh-once", tokenType: "Bearer", expiresIn: 900, mustChangePassword: false, user: { id: "u1", role: "USER" } })
+      : json({ error: "not found" }, 404);
+    const client = new MikuApiClient("https://api.example.test", fetcher, storage);
+    await client.login("usuario-nuevo", "a-never-store-this-password", false);
+    expect(storage.values.has("miku_host.refresh_token.v1")).toBe(false);
+    expect(storage.values.has("miku_host.remembered_username.v1")).toBe(false);
+    expect([...storage.values.values()]).not.toContain("a-never-store-this-password");
   });
 
   it("rechaza credenciales de URL y obliga HTTPS fuera de localhost en desarrollo", async () => {

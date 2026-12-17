@@ -17,6 +17,16 @@ export default function LoginScreen() {
   const [message, setMessage] = useState("");
 
   useEffect(() => {
+    let active = true;
+    void mikuApi.getRememberedUsername().then((savedUsername) => {
+      if (!active || !savedUsername) return;
+      setUsername(savedUsername);
+      setRemember(true);
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
     const nativeDriver = Platform.OS !== "web";
     const drift = Animated.loop(Animated.sequence([
       Animated.timing(codeDrift, { toValue: 1, duration: 7200, easing: Easing.inOut(Easing.sin), useNativeDriver: nativeDriver }),
@@ -62,9 +72,11 @@ export default function LoginScreen() {
       <View style={styles.brand}><BrandMark size={58} /><Eyebrow>BOT HOSTING PLATFORM</Eyebrow><Animated.Text style={[styles.title, { opacity: titleOpacity }]}>MIKU HOST</Animated.Text><Text style={styles.subtitle}>Tu centro de control para bots WhatsApp.</Text></View>
       <MikuCard style={styles.form}>
         <View style={styles.formTitle}><Text style={styles.formHeading}>Inicia sesión</Text><Text style={styles.formSub}>Continúa con tu cuenta de Miku Host.</Text></View>
-        <View style={styles.field}><Text style={styles.label}>USUARIO</Text><TextInput value={username} onChangeText={setUsername} style={styles.input} placeholder="Tu usuario" placeholderTextColor="#668A74" autoCapitalize="none" autoCorrect={false} accessibilityLabel="Usuario" returnKeyType="next" /></View>
-        <View style={styles.field}><Text style={styles.label}>CONTRASEÑA</Text><View style={styles.passwordWrap}><TextInput value={password} onChangeText={setPassword} style={[styles.input, { flex: 1, borderWidth: 0 }]} placeholder="Tu contraseña" placeholderTextColor="#668A74" secureTextEntry={!showPassword} accessibilityLabel="Contraseña" returnKeyType="go" onSubmitEditing={() => void submit()} /><Pressable onPress={() => setShowPassword((value) => !value)} style={styles.eye} accessibilityRole="button" accessibilityLabel={showPassword ? "Ocultar contraseña" : "Mostrar contraseña"}><MaterialCommunityIcons name={showPassword ? "eye-off-outline" : "eye-outline"} size={20} color={Miku.muted} /></Pressable></View></View>
+        <View style={styles.field}><Text style={styles.label}>USUARIO</Text><TextInput value={username} onChangeText={setUsername} style={styles.input} placeholder="Tu usuario" placeholderTextColor="#668A74" autoCapitalize="none" autoCorrect={false} autoComplete="username" textContentType="username" accessibilityLabel="Usuario" returnKeyType="next" /></View>
+        <View style={styles.field}><Text style={styles.label}>CONTRASEÑA</Text><View style={styles.passwordWrap}><TextInput value={password} onChangeText={setPassword} style={[styles.input, { flex: 1, borderWidth: 0 }]} placeholder="Tu contraseña" placeholderTextColor="#668A74" secureTextEntry={!showPassword} autoComplete="current-password" textContentType="password" accessibilityLabel="Contraseña" returnKeyType="go" onSubmitEditing={() => void submit()} /><Pressable onPress={() => setShowPassword((value) => !value)} style={styles.eye} accessibilityRole="button" accessibilityLabel={showPassword ? "Ocultar contraseña" : "Mostrar contraseña"}><MaterialCommunityIcons name={showPassword ? "eye-off-outline" : "eye-outline"} size={20} color={Miku.muted} /></Pressable></View></View>
         <View style={styles.formRow}><Pressable onPress={() => setRemember((value) => !value)} style={styles.remember} accessibilityRole="checkbox" accessibilityState={{ checked: remember }}><View style={[styles.checkbox, remember && styles.checkboxChecked]}>{remember ? <MaterialCommunityIcons name="check" size={14} color={Miku.bg} /> : null}</View><Text style={styles.rememberText}>Recordarme</Text></Pressable><Pressable onPress={() => setMessage("La recuperación requiere configurar un servicio de correo en el backend.")} hitSlop={8}><Text style={styles.link}>¿Olvidaste tu contraseña?</Text></Pressable></View>
+        <Text style={styles.rememberHint}>Si activas Recordarme, se guarda el usuario y se mantiene la sesión en este dispositivo. La contraseña no se guarda en la app.</Text>
+        <Text style={styles.rememberHint}>Si activas Recordarme, se guarda el usuario y se mantiene la sesión en este dispositivo. La contraseña no se guarda en la app.</Text>
         <MikuButton label={busy ? "Conectando…" : "Iniciar sesión"} icon="login" disabled={busy} onPress={() => void submit()} />
         {message ? <Text style={styles.message} accessibilityRole="alert">{message}</Text> : null}
         {!mikuApi.isConfigured ? <Text style={styles.apiHint}>El backend Miku no tiene una URL pública configurada. El ingreso real se habilitará al configurar el servicio.</Text> : null}
@@ -99,6 +111,7 @@ const styles = StyleSheet.create({
   checkbox: { width: 18, height: 18, borderWidth: 1, borderColor: Miku.muted, alignItems: "center", justifyContent: "center" },
   checkboxChecked: { backgroundColor: Miku.green, borderColor: Miku.green },
   rememberText: { color: Miku.muted, fontFamily: Miku.rajdhani, fontSize: 14 },
+  rememberHint: { color: Miku.muted, fontFamily: Miku.rajdhani, fontSize: 12, lineHeight: 16 },
   link: { color: Miku.redSoft, fontFamily: Miku.rajdhaniBold, fontSize: 14 },
   createRow: { flexDirection: "row", justifyContent: "center", gap: 6, flexWrap: "wrap" },
   createText: { color: Miku.muted, fontFamily: Miku.rajdhani, fontSize: 14 },
