@@ -39,6 +39,10 @@ El access JWT tiene duración corta y el refresh token opaco se guarda como hash
 
 Etapa 6 añade un `ApiClient` HTTP que resuelve su URL desde la configuración pública de entorno, añade bearer access token, serializa renovaciones, trata `401/403`, invalida credenciales ante revocación y evita registrar secretos. El ledger personal consume `GET /credits/transactions` y `GET /credits/transactions/:transactionId`. La consola de OWNER consume `/admin/credits/transactions`; los ajustes usan `/admin/credits/adjust` con motivo e idempotency key. Las pantallas muestran roles/permisos entregados por la API y no guardan autoridad en el estado local.
 
+## Actualizaciones de la app
+
+`lib/app-updates.ts` consulta al iniciar la app el endpoint público de GitHub Releases de `sebas-mod/Miku-Host`. Solo acepta una release estable con versión semántica posterior a `expoConfig.version` y un asset `.apk` descargable por HTTPS desde `github.com`. Errores de red, releases inexistentes, versiones inválidas o sin APK no interrumpen el inicio ni muestran avisos. `AppUpdateBanner` es no bloqueante; el usuario inicia la descarga al tocar el botón y Android conserva el consentimiento de instalación. No hay instalación silenciosa ni avisos push cuando la app está cerrada; para activar el flujo, cada build debe aumentar la versión y adjuntar el APK a la Release oficial.
+
 ## Agente VPS y RemoteRunner
 
 Está implementada la primera capa del plano de control, no la ejecución de bots. La migración incremental `0002_vps_nodes.sql` crea `nodes`, `node_enrollments` y `node_credentials` con grants explícitos para el rol API. Owner emite un token de enrolamiento aleatorio de un uso con vigencia de 10 minutos; el backend guarda solo SHA-256 y lo devuelve con `Cache-Control: no-store`. El enrolamiento crea un token Bearer revocable, hasheado en PostgreSQL y con expiración de un año. La autorización Owner y la revocación se validan server-side y quedan auditadas.
